@@ -9,4 +9,4 @@ except OSError:
     VERSION = "0.0.0"
 
 GAME_NAME = "Control your Company"
-REPO = "Fearless96/control-your-company"
+REPO = "Fearless96/Control-your-company"

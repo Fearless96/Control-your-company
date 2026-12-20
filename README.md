@@ -9,7 +9,7 @@ or take over your friends' companies.
 ## Download & install
 
 Get the latest `ControlYourCompany-x.y.z.zip` from the
-[Releases page](https://github.com/Fearless96/control-your-company/releases), extract it, then:
+[Releases page](https://github.com/Fearless96/Control-your-company/releases), extract it, then:
 
 | System | Install | Uninstall |
 |---|---|---|

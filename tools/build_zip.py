@@ -25,7 +25,7 @@ UNINSTALL
   Your saved games are only removed if you say so.
 
 UPDATES
-  The game checks GitHub (Fearless96/control-your-company) every time it starts
+  The game checks GitHub (Fearless96/Control-your-company) every time it starts
   and installs new versions automatically. You can switch this off in Settings.
 
 MULTIPLAYER (up to 4 players)
