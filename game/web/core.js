@@ -110,7 +110,17 @@ const vals = (o) => Object.values(o || {});
 
 function table(cols, rows, opts = {}) {
   if (!rows.length) return `<div class="empty">${esc(opts.empty || 'Nothing here yet.')}</div>`;
-  return `<table class="list"><thead><tr>${cols.map((c) => `<th class="${/^(Price|Cost|Amount|Value|Wage|Fee|Margin|Cash|Owed|Borrowed|Installment|Asking|Market)/.test(c) ? 'r' : ''}">${esc(c)}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table>`;
+  // A header lines up with its column: right-aligned when the cells below it are.
+  const right = cols.map(() => null);
+  const tpl = document.createElement('template'); tpl.innerHTML = `<table><tbody>${rows.join('')}</tbody></table>`;
+  tpl.content.querySelectorAll('tbody tr').forEach((row) => {
+    [...row.children].forEach((td, i) => {
+      if (i >= right.length || !td.textContent.trim()) return;
+      const r = td.classList.contains('r');
+      right[i] = right[i] === null ? r : right[i] && r;
+    });
+  });
+  return `<table class="list"><thead><tr>${cols.map((c, i) => `<th${right[i] ? ' class="r"' : ''}>${esc(c)}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table>`;
 }
 const tr = (cells, href) => `<tr${href ? ` class="click" data-href="${esc(href)}"` : ''}>${cells.map((c) => (typeof c === 'object' && c && c.r ? `<td class="r nowrap">${c.r}</td>` : `<td>${c ?? ''}</td>`)).join('')}</tr>`;
 

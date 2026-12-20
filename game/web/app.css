@@ -48,7 +48,9 @@ h1 { font-size: 20px; margin: 0; font-weight: 600; } h2 { font-size: 16px; margi
 .panel-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; } .panel-head h2 { margin: 0; } .panel-head .actions { margin-left: auto; display:flex; gap:6px; }
 table.list { width: 100%; border-collapse: collapse; background: var(--panel); }
 table.list th { text-align: left; font-weight: 600; font-size: 12px; color: var(--muted); padding: 9px 10px; border-bottom: 2px solid var(--line); background: var(--panel-2); position: sticky; top: 0; white-space: nowrap; }
-table.list td { padding: 8px 10px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+table.list td { padding: 8px 10px; border-bottom: 1px solid var(--line-soft); vertical-align: middle; }
+table.list th.r, table.list td.r { text-align: right; }
+table.list td .btn.sm + .btn.sm { margin-left: 4px; }
 table.list tbody tr.click { cursor: pointer; } table.list tbody tr.click:hover { background: var(--hover); }
 .toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
 .btn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--input-line); background: var(--panel); color: var(--text); padding: 7px 13px; border-radius: 4px; cursor: pointer; font-size: 13px; font-family: inherit; white-space: nowrap; }
@@ -142,6 +144,7 @@ textarea.internal-ta { background: var(--internal); border-color: var(--internal
 .board { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: auto; }
 .board table { border-collapse: collapse; width: 100%; table-layout: fixed; }
 .board th { background: var(--panel-2); border-bottom: 1px solid var(--line); border-right: 1px solid var(--line); padding: 8px; font-size: 12px; position: sticky; top: 0; z-index: 2; }
+.board th:first-child { text-align: left; }
 .board th.today { background: var(--today-head); color: #a86411; }
 .board td { border-right: 1px solid var(--line-soft); border-bottom: 1px solid var(--line); vertical-align: top; padding: 4px; height: 92px; }
 .board td.mech { width: 150px; background: var(--panel-2); font-weight: 600; font-size: 13px; padding: 8px; }
