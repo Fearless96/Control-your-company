@@ -862,7 +862,9 @@ def cmd_estimate(g, pid, comp, args, rest):
     if job["field"] not in comp["fields"]:
         probs.append("no %s license" % data.FIELDS[job["field"]]["name"])
     probs += ["nobody has '%s'" % data.COURSES[x]["name"] for x in certs if x not in have_c]
-    probs += ["missing tool '%s'" % data.TOOLS[t]["name"] for t in tools if not comp["tools"].get(t)]
+    from . import commands_rental
+    have_t = commands_rental.tools_any(comp)
+    probs += ["missing tool '%s'" % data.TOOLS[t]["name"] for t in tools if not have_t.get(t)]
     if not any(data.VEHICLES[v["type"]]["cargo"] >= job["cargo"] for v in comp["vehicles"].values()):
         probs.append("no vehicle with cargo class %d" % job["cargo"])
     if world.job_banned(g, r["job"]):
@@ -1020,7 +1022,9 @@ def cmd_plan(g, pid, comp, args, rest):
              "%s Crew briefed ('brief')" % ok(w["briefed"])]
     certs, tools = world.job_requirements(g, w["job"])
     lines.append("Needs certificates: %s" % ", ".join(data.COURSES[x]["name"] for x in certs))
-    lines.append("Needs tools: %s" % ", ".join("%s%s" % (data.TOOLS[t]["name"], "" if comp["tools"].get(t) else c(" (MISSING)", "red")) for t in sorted(tools)))
+    from . import commands_rental
+    have_t = commands_rental.tools_any(comp)
+    lines.append("Needs tools: %s" % ", ".join("%s%s" % (data.TOOLS[t]["name"], "" if have_t.get(t) else c(" (MISSING - buy or 'rent tool')", "red")) for t in sorted(tools)))
     if w["status"] in ("planning", "scheduled", "in_progress"):
         check_day = max(day, w["scheduled"] if w["scheduled"] is not None else day)
         bl, crew, _ = co.wo_blockers(g, comp, w, check_day)
@@ -1043,16 +1047,35 @@ def _open_wo(comp, key):
 
 @cmd("Work orders & planning", "assign <WO> <E> [E...]")
 def cmd_assign(g, pid, comp, args, rest):
-    """Assign a crew to a work order (replaces the current crew)."""
-    need(len(args) >= 2, "Usage: assign <WO> <E1> [E2 ...]")
+    """Assign a crew to a work order. 'assign WO1 E1 E2' replaces the crew, 'assign WO1 +E3' adds to it.
+    Apprentices paired with a technician ('pair') come along automatically, unless you add 'solo'."""
+    need(len(args) >= 2, "Usage: assign <WO> <E1> [E2 ...]   |   assign <WO> +<E>  (add)   [solo]")
     w = _open_wo(comp, args[0])
-    ids = [x.upper() for a in args[1:] for x in a.split(",") if x]
-    for e in ids:
-        emp = find(comp["employees"], e, "employee")
+    words = [x for a in args[1:] for x in a.split(",") if x]
+    solo = any(x.lower() == "solo" for x in words)
+    words = [x for x in words if x.lower() != "solo"]
+    add = all(x.startswith("+") for x in words)
+    ids = []
+    for x in words:
+        emp = find(comp["employees"], x.lstrip("+").upper(), "employee")
         need(emp["role"] != "office", "%s is office staff and does not install" % emp["name"])
-    w["crew"] = ids
+        if emp["id"] not in ids:
+            ids.append(emp["id"])
+    crew = list(w["crew"]) + [e for e in ids if e not in w["crew"]] if add else ids
+    came = []
+    if not solo:
+        from . import commands_stock
+        for eid in list(crew):
+            if comp["employees"][eid]["role"] == "technician":
+                for a in commands_stock.mentees(comp, eid):
+                    if a["id"] not in crew:
+                        crew.append(a["id"])
+                        came.append(a["name"])
+    w["crew"] = crew
     w["briefed"] = False
-    return "Crew of %s: %s. Remember to 'brief %s'." % (w["id"], ", ".join(comp["employees"][e]["name"] for e in ids), w["id"])
+    return "Crew of %s: %s.%s Remember to 'brief %s'." % (
+        w["id"], ", ".join(comp["employees"][e]["name"] for e in crew),
+        " %s comes along as apprentice." % " and ".join(came) if came else "", w["id"])
 
 
 @cmd("Work orders & planning", "unassign <WO> [E]")
@@ -1387,18 +1410,6 @@ def cmd_buy(g, pid, comp, args, rest):
     return "Usage: buy tool|vehicle|product <id> [qty]"
 
 
-@cmd("Purchasing", "rent <vehicle-type> <days>")
-def cmd_rent(g, pid, comp, args, rest):
-    """Rent a vehicle, available immediately."""
-    need(len(args) >= 2, "Usage: rent <vehicle-type> <days>")
-    need(args[0] in data.VEHICLES, "Unknown vehicle type")
-    days = int(args[1])
-    need(1 <= days <= 120, "Rent 1-120 days")
-    vid = g.new_id("V")
-    comp["vehicles"][vid] = {"id": vid, "type": args[0], "status": "active", "rental_until": g.s["day"] + days, "bought": g.s["day"]}
-    return "Rented %s as %s until %s (%s/day)." % (data.VEHICLES[args[0]]["name"], vid, fmt_day(g.s["day"] + days), money(data.VEHICLES[args[0]]["rent"]))
-
-
 @cmd("Purchasing", "sell vehicle <V> | sell tool <id>")
 def cmd_sell(g, pid, comp, args, rest):
     """Sell a vehicle or a tool second hand."""
@@ -1430,7 +1441,7 @@ def cmd_purchases(g, pid, comp, args, rest):
     return table(["PO", "Item", "Qty", "Cost", "Ordered", "Expected", "Status", "For"], rows) if rows else "No open purchase orders."
 
 
-@cmd("Purchasing", "assets", aliases=("inventory", "tools", "vehicles", "stock"))
+@cmd("Purchasing", "assets", aliases=("inventory", "tools", "vehicles"))
 def cmd_assets(g, pid, comp, args, rest):
     """Your tools, vehicles and stock."""
     out = [header("Tools")]
@@ -1439,7 +1450,8 @@ def cmd_assets(g, pid, comp, args, rest):
     rows = []
     for v in comp["vehicles"].values():
         spec = data.VEHICLES[v["type"]]
-        st = v["status"] if not v.get("rental_until") else "rented until %s" % fmt_day(v["rental_until"])[4:]
+        st = v["status"] if not v.get("rental_until") else ("booked %s - %s" if v["status"] == "reserved" else "rented %s - %s") % (
+            fmt_day(v.get("rental_from", v["bought"]))[4:], fmt_day(v["rental_until"] - 1)[4:])
         rows.append([v["id"], spec["name"], spec["seats"], spec["cargo"], "yes" if spec["electric"] else "no", st])
     out.append(table(["Id", "Type", "Seats", "Cargo", "Electric", "Status"], rows) if rows else "none")
     out.append(header("Stock"))
@@ -1462,6 +1474,8 @@ def cmd_staff(g, pid, comp, args, rest):
             st = ("training until %s" if t["start"] <= day else "training from %s") % fmt_day(t["end"] if t["start"] <= day else t["start"])[4:]
         if e.get("leaving") is not None:
             st = c("leaving %s" % fmt_day(e["leaving"])[4:], "yellow")
+        if e.get("mentor") in comp["employees"]:
+            st += " (with %s)" % comp["employees"][e["mentor"]]["name"]
         if e.get("warnings"):
             st += c(" (%d warning%s)" % (e["warnings"], "s" if e["warnings"] > 1 else ""), "red")
         rows.append([e["id"], e["name"], e["role"], e["skill"], " ".join(CERT_SHORT.get(x, x) for x in e["certs"]) or "-",
@@ -2044,3 +2058,5 @@ def cmd_say(g, pid, comp, args, rest):
 
 from . import commands_extra  # noqa: E402,F401  (registers contract, supplier, tax and staff commands)
 from . import commands_bank  # noqa: E402,F401  (bank, calculations, RFQs and maps)
+from . import commands_stock  # noqa: E402,F401  (stock room and apprentice pairing)
+from . import commands_rental  # noqa: E402,F401  (renting vans and equipment for a period)

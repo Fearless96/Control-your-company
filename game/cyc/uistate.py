@@ -11,11 +11,16 @@ from .util import fmt_day, date_of, add_workdays
 TRIM = {"inbox": 150, "outbox": 60, "ledger": 120}
 
 
+def _tools():
+    from . import commands_rental
+    return {k: dict(v, rent=commands_rental.tool_rent(k)) for k, v in data.TOOLS.items()}
+
+
 def static_data():
     """Catalogues and the country: the same for every player of this version."""
     return {
         "version": VERSION, "country": data.COUNTRY,
-        "fields": data.FIELDS, "root_fields": data.ROOT_FIELDS, "jobs": data.JOBS, "tools": data.TOOLS,
+        "fields": data.FIELDS, "root_fields": data.ROOT_FIELDS, "jobs": data.JOBS, "tools": _tools(),
         "vehicles": data.VEHICLES, "categories": data.CATEGORIES, "courses": data.COURSES,
         "regulations": {k: {"name": v["name"], "on": v["on"]} for k, v in data.REGULATIONS.items()},
         "suppliers": {k: {"name": v["name"], "sells": v["sells"]} for k, v in data.SUPPLIERS.items()},
@@ -105,6 +110,8 @@ def _company(g, pid, comp):
     out["_monthly"] = co.monthly_costs(g, comp)
     out["_valuation"] = round(co.valuation(g, comp))
     out["_credit_hold"] = co.credit_hold(g, comp)
+    from . import commands_stock
+    out["_stock"] = commands_stock.overview(g, comp)
     out["_alerts"] = _alerts(g, pid)
     out["_unlockable"] = [f for f, x in data.FIELDS.items()
                           if f not in comp["fields"] and all(r in comp["fields"] for r in x["requires"])]

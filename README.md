@@ -55,6 +55,9 @@ The window uses Edge or Chrome in app mode if they are installed, otherwise your
 - **Real lead times**: products take 2–42 working days to arrive, vehicles 3–14 weeks, courses start on Mondays, new hires have a notice period, and suppliers are sometimes late.
 - **Contacts**: an inbox and outbox, e-mail templates, phone calls to customers and workers, cold calling (`prospect`), `advertise`, and your own customer records with addresses and contact details (`customer add`).
 - **Purchasing**: tools, equipment, vehicles (buy or rent) and products for stock.
+- **Stock room** (`stock`): see what is in stock, what open work orders still need (reserved) and what is on order. Set a minimum per product, order the shortfall with one click (`stock order`), or let the game reorder automatically (`stock auto on`). Ordering materials for a work order takes systems from stock first.
+- **Renting for a period**: rent a van or a piece of equipment between two dates (`rent large_van 2027-03-01 2027-03-05`, `rent tool core_drill +3 +6`). It is delivered on the first day and collected after the last day; you pay per day while you have it, and cancelling before the first day is free (`rentals`, `rent cancel <id>`). On a work order, *Rent for this job* fills in the job's dates.
+- **Apprentices with a technician**: `pair <apprentice> <technician>` makes the apprentice come along whenever you plan that technician, and they learn twice as fast next to their own technician. `assign WO1 +E3` adds someone to a crew without replacing it. On the planning board, drop a job on an apprentice to add them to the crew.
 - **Staff**: a job market, wage negotiations, training and certificates, promotions and morale.
 - **Money**: invoices, received payments to process, supplier bills, late fees and credit hold.
 - **Technical branches**: Electrical → Solar → Energy storage, EV charging; Plumbing → HVAC → Heat pumps; Networking → Security → Smart buildings.

@@ -1,0 +1,157 @@
+"""Renting vans and equipment for a period: book it between two dates and it is
+delivered on the first day and collected after the last day."""
+from . import data
+from .engine import cmd, need, find, GameError
+from .util import c, money, fmt_day, table, header, parse_day
+
+MAX_DAYS = 180
+
+
+def tool_rent(tid):
+    """Rent per day for a piece of equipment."""
+    return max(12, int(round(data.TOOLS[tid]["price"] * 0.025)))
+
+
+def state(comp):
+    return comp.setdefault("tool_rentals", {})
+
+
+def tools_on(comp, day):
+    """Tools you can use on a day: owned plus rented for that day."""
+    out = dict((k, q) for k, q in comp["tools"].items() if q)
+    for r in state(comp).values():
+        if r["status"] in ("booked", "active") and r["start"] <= day <= r["end"]:
+            out[r["tool"]] = out.get(r["tool"], 0) + r.get("qty", 1)
+    return out
+
+
+def tools_any(comp):
+    """Tools owned or rented now or later (for the warnings while planning)."""
+    out = dict((k, q) for k, q in comp["tools"].items() if q)
+    for r in state(comp).values():
+        if r["status"] in ("booked", "active"):
+            out[r["tool"]] = out.get(r["tool"], 0) + r.get("qty", 1)
+    return out
+
+
+def _period(g, args):
+    """<days> (from today) or <from> <to>. Returns (start, end) as inclusive days."""
+    today = g.s["day"]
+    try:
+        if len(args) == 1:
+            n = int(args[0])
+            need(1 <= n <= MAX_DAYS, "Rent 1-%d days" % MAX_DAYS)
+            return today, today + n - 1
+        start, end = parse_day(args[0], today), parse_day(args[1], today)
+    except ValueError as e:
+        raise GameError(str(e))
+    need(start >= today, "The start date is in the past")
+    need(end >= start, "The end date is before the start date")
+    need(end - start + 1 <= MAX_DAYS, "You can rent for at most %d days at a time" % MAX_DAYS)
+    return start, end
+
+
+def daily(g, comp, day):
+    """Deliver, charge and collect rentals."""
+    for vid, v in list(comp["vehicles"].items()):
+        if v.get("rental_until") is None:
+            continue
+        if day >= v["rental_until"]:        # the day after the last day (work runs after this)
+            del comp["vehicles"][vid]
+            g.company_event(comp, "Rental vehicle %s was returned." % vid)
+            for wo in comp["workorders"].values():
+                if wo["vehicle"] == vid:
+                    wo["vehicle"] = None
+            continue
+        if v["status"] == "active" and day >= v.get("rental_from", 0):
+            comp_ledger(g, comp, -data.VEHICLES[v["type"]]["rent"], "Rental %s" % vid)
+        if v["status"] == "reserved" and day + 1 >= v.get("rental_from", day):    # delivered for the next day
+            v["status"] = "active"
+            g.company_event(comp, c("RENTAL", "cyan") + " %s %s was delivered (until %s)." % (data.VEHICLES[v["type"]]["name"], vid, fmt_day(v["rental_until"] - 1)))
+    for r in state(comp).values():
+        if r["status"] == "active" and day >= r["start"]:
+            comp_ledger(g, comp, -r["rate"] * r.get("qty", 1), "Equipment rental %s" % r["id"])
+            if day >= r["end"]:
+                r["status"] = "ended"
+                g.company_event(comp, "Rented %s (%s) was collected." % (data.TOOLS[r["tool"]]["name"], r["id"]))
+        if r["status"] == "booked" and day + 1 >= r["start"]:     # delivered for the next day
+            r["status"] = "active"
+            g.company_event(comp, c("RENTAL", "cyan") + " %s (%s) was delivered (until %s)." % (data.TOOLS[r["tool"]]["name"], r["id"], fmt_day(r["end"])))
+
+
+def comp_ledger(g, comp, amount, text):
+    from . import company as co
+    co.ledger(g, comp, amount, text, pl="cost")
+
+
+@cmd("Purchasing", "rent <vehicle-type> <days> | rent <vehicle-type> <from> <to> | rent tool <id> <from> <to> | rent cancel <id>")
+def cmd_rent(g, pid, comp, args, rest):
+    """Rent a van or equipment: for N days from today, or between two dates (YYYY-MM-DD, +N, mon..fri)."""
+    usage = ("Usage: rent <vehicle-type> <days>  |  rent <vehicle-type> <from> <to>\n"
+             "       rent tool <tool> <days>  |  rent tool <tool> <from> <to>  |  rent cancel <V../TR..>")
+    need(args, usage)
+    day = g.s["day"]
+    if args[0].lower() == "cancel":
+        need(len(args) >= 2, usage)
+        key = args[1].upper()
+        if key in comp["vehicles"]:
+            v = comp["vehicles"][key]
+            need(v.get("rental_until") is not None, "%s is not a rental" % key)
+            if v["status"] == "reserved":
+                del comp["vehicles"][key]
+                for wo in comp["workorders"].values():
+                    if wo["vehicle"] == key:
+                        wo["vehicle"] = None
+                return "Booking of %s cancelled, free of charge." % key
+            v["rental_until"] = day
+            return "%s will be collected at the end of today." % key
+        r = find(state(comp), key, "rental")
+        need(r["status"] in ("booked", "active"), "That rental has already ended")
+        if r["status"] == "booked":
+            r["status"] = "cancelled"
+            return "Booking %s cancelled, free of charge." % r["id"]
+        r["end"] = day
+        return "%s will be collected at the end of today." % data.TOOLS[r["tool"]]["name"]
+    if args[0].lower() in ("tool", "equipment"):
+        need(len(args) >= 3, usage)
+        tid = args[1]
+        need(tid in data.TOOLS, "Unknown tool (see 'shop tools')")
+        start, end = _period(g, args[2:4])
+        rid = g.new_id("TR")
+        rate = tool_rent(tid)
+        state(comp)[rid] = {"id": rid, "tool": tid, "qty": 1, "start": start, "end": end, "rate": rate,
+                            "status": "booked", "booked": day}
+        days = end - start + 1
+        if start <= day:
+            state(comp)[rid]["status"] = "active"
+        return "Rented %s (%s) from %s to %s: %s/day, about %s in total." % (
+            data.TOOLS[tid]["name"], rid, fmt_day(start), fmt_day(end), money(rate), money(rate * days))
+    vt = args[0]
+    need(vt in data.VEHICLES, "Unknown vehicle type (see 'shop vehicles')")
+    need(len(args) >= 2, usage)
+    start, end = _period(g, args[1:3])
+    vid = g.new_id("V")
+    spec = data.VEHICLES[vt]
+    comp["vehicles"][vid] = {"id": vid, "type": vt, "status": "active" if start <= day else "reserved",
+                             "rental_from": start, "rental_until": end + 1, "bought": day}
+    days = end - start + 1
+    return "Rented %s as %s from %s to %s (%s/day, about %s in total). %s" % (
+        spec["name"], vid, fmt_day(start), fmt_day(end), money(spec["rent"]), money(spec["rent"] * days),
+        "Available now." if start <= day else "It is delivered on the first day; you can already plan it on work orders.")
+
+
+@cmd("Purchasing", "rentals")
+def cmd_rentals(g, pid, comp, args, rest):
+    """Your rented vans and equipment."""
+    rows = []
+    for v in comp["vehicles"].values():
+        if v.get("rental_until") is not None:
+            rows.append([v["id"], data.VEHICLES[v["type"]]["name"], fmt_day(v.get("rental_from", v["bought"])), fmt_day(v["rental_until"] - 1),
+                         money(data.VEHICLES[v["type"]]["rent"]) + "/day", "booked" if v["status"] == "reserved" else "rented"])
+    for r in state(comp).values():
+        if r["status"] in ("booked", "active"):
+            rows.append([r["id"], data.TOOLS[r["tool"]]["name"], fmt_day(r["start"]), fmt_day(r["end"]), money(r["rate"]) + "/day",
+                         "booked" if r["status"] == "booked" else "rented"])
+    out = [header("Rentals"), table(["Id", "What", "From", "To", "Rent", "Status"], rows) if rows else "Nothing rented."]
+    out.append(c("rent <vehicle-type> <from> <to>  |  rent tool <tool> <from> <to>  |  rent cancel <id> (free before the first day)", "dim"))
+    return "\n".join(out)

@@ -294,6 +294,7 @@ route(/^\/wo\/(WO\d+)$/, (id) => {
     open && !w.po && (job.system || job.materials) ? `<button class="btn" id="orderBtn">🛒 Order materials</button>` : '',
     open ? `<button class="btn" data-run="notify ${id}">✉ Inform customer</button><button class="btn" data-run="brief ${id}">📋 Brief crew</button>` : '',
     w.status === 'in_progress' ? `<button class="btn" data-run="visit ${id}" data-show="modal">👁 Visit site</button>` : '',
+    open ? `<button class="btn" id="rentBtn">🗓 Rent for this job</button>` : '',
     ['planning', 'scheduled'].includes(w.status) ? `<button class="btn" id="rfqBtn">⇄ Subcontract / RFQ</button><button class="btn danger" data-run="cancel ${id}" data-confirm="Cancel work order ${id}? The customer will not be happy.">Cancel</button>` : '',
     w.status === 'completed' ? `<button class="btn primary" data-run="invoice ${id}">€ Send invoice</button>` : '',
     `<button class="btn" data-run="plan ${id}" data-show="modal" data-title="Plan ${id}">Checklist (text)</button>`].join(''), `<a href="#/wo">Work orders</a> › ${id}`);
@@ -328,12 +329,19 @@ route(/^\/wo\/(WO\d+)$/, (id) => {
       ${m ? `<div class="section-title">System</div><div class="flex"><select id="woModel">${vals(S.world.products).filter((p) => p.category === m.category && p.status !== 'discontinued').map((p) => `<option value="${p.id}" ${p.id === w.model ? 'selected' : ''}>${esc(p.name)} - ${money(p._price)}</option>`).join('')}</select><button class="btn" id="woModelBtn">Change</button></div>` : ''}
       </div>` : ''}
       <div class="map-box">${miniCityMap(cu)}</div></div></div>`;
-  $$('[data-crew]', pc).forEach((cb) => { cb.onchange = () => run(cb.checked ? `assign ${id} ${cb.dataset.crew}` : `unassign ${id} ${cb.dataset.crew}`); });
+  $$('[data-crew]', pc).forEach((cb) => { cb.onchange = () => run(cb.checked ? `assign ${id} +${cb.dataset.crew}` : `unassign ${id} ${cb.dataset.crew}`); });
   if ($('#woSched')) $('#woSched').onclick = () => { const lines = []; const v = $('#woVeh').value; if (v && v !== w.vehicle) lines.push(`vehicle ${id} ${v}`); lines.push(`schedule ${id} ${$('#woDate').value}`); run(lines); };
   if ($('#woVeh')) $('#woVeh').onchange = (e) => { if (e.target.value) run(`vehicle ${id} ${e.target.value}`); };
   if ($('#woModelBtn')) $('#woModelBtn').onclick = () => run(`model ${id} ${$('#woModel').value}`);
   if ($('#orderBtn')) $('#orderBtn').onclick = async () => { const v = await form('Order materials for ' + id, [{ name: 'sup', label: 'Supplier', type: 'select', options: Object.entries(ST.suppliers).filter(([, s]) => s.sells === 'products').map(([k, s]) => [k, s.name]) }], 'Order', 'The standard wholesaler, a fast but pricey one, or a cheap but slow one. Discount contracts lower the price.'); if (v) run(`order ${id} supplier=${v.sup}`); };
   if ($('#rfqBtn')) $('#rfqBtn').onclick = () => rfqDialog(id);
+  if ($('#rentBtn')) $('#rentBtn').onclick = () => {
+    const missing = (w._blockers || []).join(' ');
+    const tool = Object.keys(ST.tools).find((k) => missing.includes(ST.tools[k].name));
+    const van = sortBy(Object.entries(ST.vehicles).filter(([, v]) => v.cargo >= job.cargo), ([, v]) => v.rent)[0];
+    const st = w.scheduled != null ? w.scheduled : Math.max(S.day, w.promised);
+    rentDialog(tool ? 'tool:' + tool : 'vehicle:' + van[0], st, w._end != null ? w._end : st + Math.max(0, (w._days || 1) - 1), `For ${id}: ${esc(jobName(w.job))}, needs cargo class ${job.cargo}.`);
+  };
 });
 async function rfqDialog(woId) {
   const c = co(); const w = c.workorders[woId]; const f = ST.jobs[w.job].field;
@@ -353,17 +361,21 @@ route(/^\/planning$/, () => {
   const c = co();
   const start = PREF.get('plan-offset', 0);
   const days = workdays(S.day + start, 10);
-  const techs = vals(c.employees).filter((e) => e.role !== 'office');
+  // technicians first, each followed by the apprentices who work with them
+  const all = vals(c.employees).filter((e) => e.role !== 'office');
+  const techs = [];
+  all.filter((e) => e.role !== 'apprentice').forEach((t) => { techs.push(t, ...all.filter((a) => a.role === 'apprentice' && a.mentor === t.id)); });
+  all.filter((a) => a.role === 'apprentice' && !techs.includes(a)).forEach((a) => techs.push(a));
   const wos = vals(c.workorders).filter((w) => ACTIVE_WO.includes(w.status));
   const pool = wos.filter((w) => w.scheduled == null);
   const pc = page('Planning board', `<button class="btn" id="plPrev">‹</button><button class="btn" id="plToday">Today</button><button class="btn" id="plNext">›</button>`);
   const covers = (w, d) => w.scheduled != null && d >= w.scheduled && d <= (w._end ?? w.scheduled) && !isWeekend(d);
   const appt = (w) => `<div class="appt s-${w.status} ${(w._blockers || []).length ? 'blocked' : ''}" draggable="true" data-wo="${w.id}" title="${esc(jobName(w.job))} - ${esc(cust(w.customer).name)}${(w._blockers || []).length ? '\n! ' + esc(w._blockers.join('\n! ')) : ''}"><span class="tm">${w.id}</span> ${esc(cust(w.customer).city)}<br>${esc(jobName(w.job))}</div>`;
-  pc.innerHTML = `<p class="small muted" style="margin-top:-6px">Drag a work order from the list onto an employee and a day to assign and schedule it. Drag a planned job to another day to move it. Click a job to open it.</p>
+  pc.innerHTML = `<p class="small muted" style="margin-top:-6px">Drag a work order from the list onto an employee and a day to assign and schedule it. Drag a planned job onto an apprentice to add them to the crew, or onto another technician to hand it over. Apprentices who work with a technician (Staff) come along automatically. Click a job to open it.</p>
   <div class="plan-wrap"><div class="plan-pool"><div class="ph">To plan (${pool.length})</div>
     ${pool.length ? sortBy(pool, (w) => w.promised).map((w) => `<div class="pool-card s-planning" draggable="true" data-wo="${w.id}"><div class="t">${w.id} · ${esc(jobName(w.job))}</div><div>${esc(cust(w.customer).name)}, ${esc(cust(w.customer).city)}</div><div class="muted">promised ${esc(fmtDay(w.promised))} · ${w.hours_total} h · crew ${ST.jobs[w.job].crew}</div>${(w._blockers || []).filter((b) => !/not scheduled|no crew|vehicle/i.test(b)).slice(0, 1).map((b) => `<div class="blocker">${esc(b)}</div>`).join('')}</div>`).join('') : '<div class="empty">Everything is planned.</div>'}</div>
     <div class="board"><table><thead><tr><th style="width:150px">Employee</th>${days.map((d) => `<th class="${d === S.day ? 'today' : ''}">${WD[dayDate(d).getUTCDay()]} ${dayDate(d).getUTCDate()}<small>${MON[dayDate(d).getUTCMonth()]}</small></th>`).join('')}</tr></thead><tbody>
-    ${techs.map((e) => `<tr><td class="mech">${esc(e.name)}<span class="small">${esc(e.role)} · ${stars(e.skill)}</span></td>${days.map((d) => {
+    ${techs.map((e) => `<tr class="${e.role === 'apprentice' ? 'appr' : ''}"><td class="mech">${esc(e.name)}<span class="small">${esc(e.role)}<br>${stars(e.skill)}${e.role === 'apprentice' && c.employees[e.mentor] ? `<br>with ${esc(c.employees[e.mentor].name)}` : ''}</span></td>${days.map((d) => {
       const train = e.training && d >= e.training.start && d <= e.training.end;
       const away = e.status !== 'active' || (e.leaving != null && d >= e.leaving);
       return `<td class="cell ${d === S.day ? 'today' : ''}" data-emp="${e.id}" data-day="${d}">${train ? `<div class="appt absence">training</div>` : away ? `<div class="appt absence">${esc(e.status === 'active' ? 'left' : e.status)}</div>` : ''}${wos.filter((w) => w.crew.includes(e.id) && covers(w, d)).map(appt).join('')}</td>`;
@@ -375,7 +387,7 @@ route(/^\/planning$/, () => {
   $('#plNext').onclick = () => { PREF.set('plan-offset', start + 7); render(); };
   $('#plToday').onclick = () => { PREF.set('plan-offset', 0); render(); };
   $$('[draggable][data-wo]', pc).forEach((el) => {
-    el.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', el.dataset.wo); e.dataTransfer.effectAllowed = 'move'; });
+    el.addEventListener('dragstart', (e) => { const from = el.closest('td.cell'); e.dataTransfer.setData('text/plain', el.dataset.wo + '|' + ((from && from.dataset.emp) || '')); e.dataTransfer.effectAllowed = 'move'; });
     el.addEventListener('click', () => { location.hash = '#/wo/' + el.dataset.wo; });
   });
   $$('td.cell', pc).forEach((td) => {
@@ -383,19 +395,53 @@ route(/^\/planning$/, () => {
     td.addEventListener('dragleave', () => td.classList.remove('over'));
     td.addEventListener('drop', (e) => {
       e.preventDefault(); td.classList.remove('over');
-      const woId = e.dataTransfer.getData('text/plain'); const w = c.workorders[woId]; if (!w) return;
+      const [woId, from] = e.dataTransfer.getData('text/plain').split('|'); const w = c.workorders[woId]; if (!w) return;
       const lines = [];
-      if (td.dataset.emp && !w.crew.includes(td.dataset.emp)) lines.push(`assign ${woId} ${td.dataset.emp}`);
+      const to = td.dataset.emp; const toE = to && c.employees[to];
+      if (toE && !w.crew.includes(to)) {
+        if (toE.role === 'apprentice' || !w.crew.length) lines.push(`assign ${woId} +${to}`);     // add to the crew
+        else {
+          // hand over from one technician to another; apprentices stay unless they belonged to the old technician
+          const keep = w.crew.filter((x) => x !== from && !(from && c.employees[x] && c.employees[x].mentor === from));
+          lines.push(`assign ${woId} ${[...keep, to].join(' ')}`);
+        }
+      }
+      const moved = w.scheduled == null || +td.dataset.day !== w.scheduled;
       if (!w.vehicle && Object.keys(c.vehicles).length) {
         const need = ST.jobs[w.job].cargo;
         const v = sortBy(vals(c.vehicles).filter((x) => ST.vehicles[x.type].cargo >= need), (x) => ST.vehicles[x.type].cargo)[0] || vals(c.vehicles)[0];
         lines.push(`vehicle ${woId} ${v.id}`);
       }
-      lines.push(`schedule ${woId} ${isoDay(+td.dataset.day)}`);
+      if (moved || !lines.length) lines.push(`schedule ${woId} ${isoDay(+td.dataset.day)}`);
       run(lines);
     });
   });
 });
+
+// ================================================================ RENTALS
+/* Rent a van or a piece of equipment between two dates. what = 'vehicle:<type>' or 'tool:<id>'. */
+async function rentDialog(what = '', start = null, end = null, intro = '') {
+  const s = start != null ? start : S.day; const e = end != null ? end : s + 4;
+  const opts = [...Object.entries(ST.vehicles).map(([k, v]) => [`vehicle:${k}`, `Van: ${v.name} - ${money(v.rent)}/day (cargo ${v.cargo}${v.electric ? ', electric' : ''})`]),
+    ...Object.entries(ST.tools).map(([k, t]) => [`tool:${k}`, `Equipment: ${t.name} - ${money(t.rent)}/day`])];
+  const v = await form('Rent a van or equipment', [{ name: 'what', label: 'What', type: 'select', wide: true, options: opts, value: what || opts[0][0] },
+    { name: 'from', label: 'From (first day)', type: 'date', value: isoDay(s) }, { name: 'to', label: 'Until (last day)', type: 'date', value: isoDay(Math.max(s, e)) }], 'Rent',
+    (intro ? intro + '<br>' : '') + 'It is delivered on the first day and collected after the last day. You pay per day while you have it; cancelling before the first day is free.');
+  if (!v) return;
+  const [kind, key] = v.what.split(':');
+  run(kind === 'tool' ? `rent tool ${key} ${v.from} ${v.to}` : `rent ${key} ${v.from} ${v.to}`);
+}
+function rentalsPanel(c) {
+  const rows = [];
+  vals(c.vehicles).filter((v) => v.rental_until != null).forEach((v) => rows.push(tr([v.id, `<b>${esc(ST.vehicles[v.type].name)}</b>`, esc(fmtDay(v.rental_from != null ? v.rental_from : v.bought)), esc(fmtDay(v.rental_until - 1)), { r: money(ST.vehicles[v.type].rent) + '/day' },
+    v.status === 'reserved' ? badge('scheduled', 'booked') : badge('active', 'rented'),
+    `<button class="btn sm" data-run="rent cancel ${v.id}" data-confirm="${v.status === 'reserved' ? 'Cancel this booking (free)?' : 'Return it at the end of today?'}">${v.status === 'reserved' ? 'Cancel' : 'Return'}</button>`])));
+  vals(c.tool_rentals).filter((r) => ['booked', 'active'].includes(r.status)).forEach((r) => rows.push(tr([r.id, `<b>${esc(ST.tools[r.tool].name)}</b>`, esc(fmtDay(r.start)), esc(fmtDay(r.end)), { r: money(r.rate) + '/day' },
+    r.status === 'booked' ? badge('scheduled', 'booked') : badge('active', 'rented'),
+    `<button class="btn sm" data-run="rent cancel ${r.id}" data-confirm="${r.status === 'booked' ? 'Cancel this booking (free)?' : 'Return it at the end of today?'}">${r.status === 'booked' ? 'Cancel' : 'Return'}</button>`])));
+  return `<div class="panel"><div class="panel-head"><h2>Rentals</h2><div class="actions"><button class="btn sm primary" data-rentnew>＋ Rent between dates</button></div></div>${table(['ID', 'What', 'From', 'Until', 'Rent', 'Status', ''], rows, { empty: 'Nothing rented. Rent a van or equipment for the days you need it.' })}</div>`;
+}
+function wireRentals(root) { $$('[data-rentnew]', root).forEach((b) => { b.onclick = () => rentDialog(); }); }
 
 // ================================================================ PURCHASING
 route(/^\/purchasing$/, () => {
@@ -411,10 +457,10 @@ route(/^\/purchasing$/, () => {
       <div class="panel flush">${table(['Model', 'System', 'Brand', 'Price', 'Lead time', 'Status', 'In stock', ''], list.map((m) => tr([`<b>${esc(m.name)}</b> <span class="muted small">${m.id}</span>`, esc(ST.categories[m.category].name), esc(m.brand), { r: money(m._price) }, m.lead + ' days',
         m.status === 'eol' ? badge('warning', 'end of life ' + fmtDay(m.discontinue_day)) : badge('active'), c.inventory[m.id] || 0, `<button class="btn sm" data-buy="product ${m.id}">Buy</button>`])))}</div>`;
   } else if (tab === 'tools') {
-    body = `<div class="toolbar"><span class="small muted">Supplier:</span><select id="supSel" style="max-width:240px">${supOpts('tools')}</select></div><div class="panel flush">${table(['Tool', 'Price', 'Delivery', 'You have', ''], Object.entries(ST.tools).map(([k, t]) => tr([`<b>${esc(t.name)}</b>`, { r: money(t.price) }, t.days + ' days', c.tools[k] || 0, `<button class="btn sm" data-buy="tool ${k}">Buy</button>`])))}</div>`;
+    body = `<div class="toolbar"><span class="small muted">Supplier:</span><select id="supSel" style="max-width:240px">${supOpts('tools')}</select></div><div class="panel flush">${table(['Tool', 'Price', 'Delivery', 'Rent / day', 'You have', ''], Object.entries(ST.tools).map(([k, t]) => tr([`<b>${esc(t.name)}</b>`, { r: money(t.price) }, t.days + ' days', { r: money(t.rent) }, { r: c.tools[k] || 0 }, `<button class="btn sm" data-buy="tool ${k}">Buy</button> <button class="btn sm" data-rentt="${k}">Rent</button>`])))}</div>${rentalsPanel(c)}`;
   } else if (tab === 'vehicles') {
     body = `<div class="panel flush">${table(['Vehicle', 'Price', 'Delivery', 'Seats', 'Cargo', 'Electric', 'Per month', 'Rent / day', ''], Object.entries(ST.vehicles).map(([k, v]) => tr([`<b>${esc(v.name)}</b>`, { r: money(v.price) }, Math.round(v.days / 7) + ' weeks', v.seats, v.cargo, v.electric ? 'yes' : 'no', { r: money(v.monthly) }, { r: money(v.rent) },
-      `<button class="btn sm" data-buy="vehicle ${k}" data-qty="1">Buy</button> <button class="btn sm" data-rent="${k}">Rent</button>`])))}</div>`;
+      `<button class="btn sm" data-buy="vehicle ${k}" data-qty="1">Buy</button> <button class="btn sm" data-rent="${k}">Rent</button>`])))}</div>${rentalsPanel(c)}`;
   } else {
     body = `<div class="panel flush">${table(['PO', 'What', 'Qty', 'Supplier', 'Cost', 'Ordered', 'Arrives', 'For', 'Status'], sortBy(vals(c.pos), (p) => -idNum(p.id)).map((p) => tr([p.id, esc(p.name || p.item), p.qty, esc(p.supplier), { r: money(p.cost) }, esc(fmtDay(p.ordered)), esc(fmtDay(p.arrival > S.day && p.status === 'ordered' ? p.promised : p.arrival)), p.wo ? `<a href="#/wo/${p.wo}">${p.wo}</a>` : 'stock', badge(p.status)])), { empty: 'No purchases yet.' })}</div>`;
   }
@@ -427,7 +473,49 @@ route(/^\/purchasing$/, () => {
     const v = await form('Buy', [{ name: 'qty', label: 'Quantity', type: 'number', value: 1, min: 1 }], 'Order');
     if (v) run(`buy ${b.dataset.buy} ${v.qty}${sup}`);
   }; });
-  $$('[data-rent]', pc).forEach((b) => { b.onclick = async () => { const v = await form('Rent a vehicle', [{ name: 'd', label: 'Days', type: 'number', value: 10, min: 1 }], 'Rent'); if (v) run(`rent ${b.dataset.rent} ${v.d}`); }; });
+  $$('[data-rent]', pc).forEach((b) => { b.onclick = () => rentDialog('vehicle:' + b.dataset.rent); });
+  $$('[data-rentt]', pc).forEach((b) => { b.onclick = () => rentDialog('tool:' + b.dataset.rentt); });
+  wireRentals($('#main'));
+});
+
+// ================================================================ STOCK ROOM
+route(/^\/stock$/, () => {
+  const c = co();
+  const rows = c._stock || [];
+  const short = rows.filter((r) => r.short > 0);
+  const value = rows.reduce((a, r) => a + r.value, 0);
+  const pc = page('Stock room', `<button class="btn" id="addStock">＋ Add product</button>${short.length ? `<button class="btn primary" id="orderShort">Order shortfall (${short.length})</button>` : ''}`);
+  const status = (r) => (r.status === 'discontinued' ? badge('lost', 'discontinued') : r.short > 0 ? badge('warning', 'order ' + r.short) : r.status === 'eol' ? badge('warning', 'end of life ' + fmtDay(r.eol)) : badge('active', 'ok'));
+  const catName = (k) => (ST.categories[k] ? ST.categories[k].name : k);
+  const kpi = (v, l, href) => `<div class="kpi" ${href ? `onclick="location.hash='${href}'"` : ''}><div class="v">${v}</div><div class="l">${l}</div></div>`;
+  pc.innerHTML = `<div class="grid4" style="margin-bottom:14px">
+      ${kpi(rows.filter((r) => r.stock > 0).length, 'Products in stock')}${kpi(money(value), 'Stock value')}${kpi(short.length, 'Below minimum')}${kpi(rows.reduce((a, r) => a + r.on_order, 0), 'Units on order', '#/purchasing')}</div>
+    <div class="panel flush"><div class="panel-head" style="padding:12px 14px 0"><h2>Products</h2><div class="actions"><label class="flex small" style="gap:6px;cursor:pointer"><input type="checkbox" id="autoRe" ${c.stock_auto ? 'checked' : ''}> Reorder automatically</label></div></div>
+    ${table(['Product', 'System', 'In stock', 'Reserved', 'On order', 'Minimum', 'Price', 'Value', 'Status', ''], rows.map((r) => tr([
+      `<b>${esc(r.name)}</b> <span class="muted small">${r.id}</span>`, esc(catName(r.category)),
+      { r: `<b>${r.stock}</b>` }, { r: r.reserved || '-' }, { r: r.on_order || '-' },
+      { r: `<input class="min-in" type="number" min="0" max="200" value="${r.min || 0}" data-min="${r.id}">` },
+      { r: money(r.price) }, { r: money(r.value) }, status(r),
+      r.status === 'discontinued' ? '' : `<button class="btn sm" data-ord="${r.id}" data-q="${Math.max(1, r.short)}">Order</button>`])),
+      { empty: 'Your stock room is empty. Use Add product to keep a product in stock, or buy products under Purchasing.' })}</div>
+    <p class="small muted">Reserved is what open work orders still need and have not ordered yet. When you order materials for a work order, systems are taken from stock first. Set a minimum to keep a product in stock: the shortfall is minimum + reserved - in stock - on order.</p>
+    <div class="panel"><h2>Tools in the workshop</h2>${table(['Tool', 'You have', 'Price', ''], Object.entries(c.tools).filter(([, n]) => n > 0).map(([k, n]) => tr([esc((ST.tools[k] || {}).name || k), { r: n }, { r: money((ST.tools[k] || {}).price || 0) }, `<button class="btn sm" data-tool="${k}">Order more</button>`])), { empty: 'No tools.' })}</div>`;
+  const supOpts = Object.entries(ST.suppliers).filter(([, s]) => s.sells === 'products').map(([k, s]) => [k, s.name]);
+  $$('[data-min]', pc).forEach((inp) => { inp.onchange = () => run(`stock min ${inp.dataset.min} ${Math.max(0, parseInt(inp.value, 10) || 0)}`); });
+  $('#autoRe').onchange = (e) => run(`stock auto ${e.target.checked ? 'on' : 'off'}`);
+  $$('[data-ord]', pc).forEach((b) => { b.onclick = async () => {
+    const r = rows.find((x) => x.id === b.dataset.ord);
+    const v = await form('Order ' + r.name, [{ name: 'qty', label: 'Quantity', type: 'number', value: b.dataset.q, min: 1 }, { name: 'sup', label: 'Supplier', type: 'select', options: supOpts }], 'Order', `Delivery in about ${r.lead} working days.`);
+    if (v) run(`stock order ${r.id} ${v.qty} supplier=${v.sup}`);
+  }; });
+  $$('[data-tool]', pc).forEach((b) => { b.onclick = async () => { const v = await form('Order ' + ST.tools[b.dataset.tool].name, [{ name: 'qty', label: 'Quantity', type: 'number', value: 1, min: 1 }], 'Order'); if (v) run(`buy tool ${b.dataset.tool} ${v.qty}`); }; });
+  if ($('#orderShort')) $('#orderShort').onclick = async () => { const v = await form('Order everything below minimum', [{ name: 'sup', label: 'Supplier', type: 'select', options: supOpts }], 'Order', short.map((r) => `${esc(r.name)} x${r.short}`).join('<br>')); if (v) run(`stock order supplier=${v.sup}`); };
+  $('#addStock').onclick = async () => {
+    const list = sortBy(vals(S.world.products).filter((m) => m.status !== 'discontinued'), (m) => m.category + m.name);
+    const v = await form('Keep a product in stock', [{ name: 'id', label: 'Product', type: 'select', wide: true, options: list.map((m) => [m.id, `${catName(m.category)} - ${m.name} (${money(m._price)})`]) },
+      { name: 'min', label: 'Minimum in stock', type: 'number', value: 2, min: 0 }, { name: 'sup', label: 'Supplier', type: 'select', options: supOpts }], 'Save & order');
+    if (v) run([`stock min ${v.id} ${v.min}`, `stock order ${v.id} supplier=${v.sup}`]);
+  };
 });
 
 // ================================================================ STAFF
@@ -439,7 +527,7 @@ route(/^\/staff$/, () => {
       const perf = e.perf || []; const exp = perf.reduce((a, p) => a + p[1], 0), got = perf.reduce((a, p) => a + p[2], 0);
       const out = exp ? Math.round((100 * got) / exp) : null;
       const st = e.leaving != null ? badge('warning', 'leaves ' + fmtDay(e.leaving)) : e.training ? badge('scheduled', 'training until ' + fmtDay(e.training.end)) : badge(e.status === 'active' ? 'active' : 'pending', e.status);
-      return tr([e.id, `<b>${esc(e.name)}</b>`, esc(e.role), stars(e.skill), e.certs.map((x) => `<span class="chip">${esc((ST.courses[x] || {}).name || x)}</span>`).join('') || '<span class="muted">-</span>', { r: money(e.wage) }, meter(e.morale),
+      return tr([e.id, `<b>${esc(e.name)}</b>`, esc(e.role) + (e.role === 'apprentice' && c.employees[e.mentor] ? `<br><span class="small muted">with ${esc(c.employees[e.mentor].name)}</span>` : ''), stars(e.skill), e.certs.map((x) => `<span class="chip">${esc((ST.courses[x] || {}).name || x)}</span>`).join('') || '<span class="muted">-</span>', { r: money(e.wage) }, meter(e.morale),
         out == null ? '-' : `<span class="${out < 80 ? 't-red' : 't-green'}">${out}%</span>`, st, esc(e._busy.join(', ') || '-')]);
     }))}</div>
     <div class="panel"><div class="panel-head"><h2>Job market</h2><div class="actions"><span class="small muted">New candidates appear every Monday; a vacancy brings more.</span></div></div>
@@ -452,6 +540,8 @@ function staffDialog(eid) {
   const c = co(); const e = c.employees[eid];
   const courses = Object.entries(ST.courses).filter(([k, x]) => !e.certs.includes(k) && x.requires.every((r) => e.certs.includes(r)));
   const m = modal({ title: e.name, wide: true, body: `<div class="grid2"><div class="kv"><div>Role</div><div>${esc(e.role)}</div><div>Skill</div><div>${stars(e.skill)} (${e.xp || 0} xp)</div><div>Wage</div><div>${money(e.wage)} / month</div><div>Morale</div><div>${meter(e.morale)}</div>
+      ${e.role === 'apprentice' ? `<div>Works with</div><div><select id="pairSel" style="max-width:220px"><option value="none">(nobody in particular)</option>${vals(c.employees).filter((t) => t.role === 'technician').map((t) => `<option value="${t.id}" ${t.id === e.mentor ? 'selected' : ''}>${esc(t.name)} ${stars(t.skill).replace(/<[^>]+>/g, '')}</option>`).join('')}</select></div>` : ''}
+      ${e.role === 'technician' && vals(c.employees).some((a) => a.mentor === eid) ? `<div>Apprentice</div><div>${vals(c.employees).filter((a) => a.mentor === eid).map((a) => esc(a.name)).join(', ')}</div>` : ''}
       <div>Warnings</div><div>${e.warnings || 0}</div><div>E-mail</div><div>${esc(e.email || '-')}</div><div>Phone</div><div>${esc(e.phone)}</div><div>Last talk</div><div>${e.last_contact != null ? esc(fmtDay(e.last_contact)) : '-'}</div></div>
       <div><div class="section-title" style="margin-top:0">Talk</div><div class="flex wrap"><button class="btn" data-a="talk ${eid} motivate">Motivate</button><button class="btn" data-a="talk ${eid} praise">Praise</button><button class="btn" data-a="talk ${eid} warn">Official warning</button><button class="btn" data-a="review ${eid}" data-m="1">Review output</button><button class="btn" data-a="call ${eid}" data-m="1">☎ Call</button></div>
       <div class="section-title">Training</div><div class="flex"><select id="crs">${courses.map(([k, x]) => `<option value="${k}">${esc(x.name)} - ${money(x.cost)}, ${x.days} days</option>`).join('') || '<option value="">No courses available</option>'}</select><button class="btn" id="trainBtn">Book</button></div>
@@ -459,6 +549,7 @@ function staffDialog(eid) {
       ${e.leaving != null ? `<button class="btn" data-a="fire ${eid} cancel">Cancel dismissal</button>` : `<button class="btn danger" data-a="fire ${eid}" data-c="Dismiss ${esc(e.name)} with one month notice?">Dismiss</button>`}</div></div></div>`, buttons: [{ label: 'Close' }] });
   $$('[data-a]', m.el).forEach((b) => { b.onclick = async () => { if (b.dataset.c && !(await confirmBox(b.dataset.c, 'Dismiss', 'danger'))) return; m.close(); run(b.dataset.a, { show: b.dataset.m ? 'modal' : 'toast' }); }; });
   $('#trainBtn', m.el).onclick = () => { const v = $('#crs', m.el).value; if (v) { m.close(); run(`train ${eid} ${v}`); } };
+  if ($('#pairSel', m.el)) $('#pairSel', m.el).onchange = (ev) => { m.close(); run(`pair ${eid} ${ev.target.value}`); };
   $('#wageBtn', m.el).onclick = () => { m.close(); run(`wage ${eid} ${$('#newWage', m.el).value}`); };
 }
 
@@ -480,10 +571,11 @@ route(/^\/fields$/, () => {
 // ================================================================ VEHICLES & TOOLS
 route(/^\/assets$/, () => {
   const c = co();
-  const pc = page('Vehicles & tools', `<a class="btn" href="#/purchasing">🛒 Buy more</a>`);
-  pc.innerHTML = `<div class="panel"><h2>Vehicles</h2>${table(['ID', 'Type', 'Seats', 'Cargo', 'Electric', 'Per month', 'Status', ''], vals(c.vehicles).map((v) => { const t = ST.vehicles[v.type]; return tr([v.id, `<b>${esc(t.name)}</b>`, t.seats, t.cargo, t.electric ? 'yes' : 'no', { r: money(t.monthly) }, v.rental_until != null ? badge('warning', 'rented until ' + fmtDay(v.rental_until)) : badge('active', 'owned'), v.rental_until == null ? `<button class="btn sm danger" data-run="sell vehicle ${v.id}" data-confirm="Sell ${esc(t.name)} ${v.id}?">Sell</button>` : '']); }), { empty: 'No vehicles.' })}</div>
+  const pc = page('Vehicles & tools', `<button class="btn" data-rentnew>🗓 Rent between dates</button><a class="btn" href="#/purchasing">🛒 Buy more</a>`);
+  pc.innerHTML = `<div class="panel"><h2>Vehicles</h2>${table(['ID', 'Type', 'Seats', 'Cargo', 'Electric', 'Per month', 'Status', ''], vals(c.vehicles).map((v) => { const t = ST.vehicles[v.type]; return tr([v.id, `<b>${esc(t.name)}</b>`, t.seats, t.cargo, t.electric ? 'yes' : 'no', { r: money(t.monthly) }, v.rental_until != null ? (v.status === 'reserved' ? badge('scheduled', 'booked from ' + fmtDay(v.rental_from)) : badge('warning', 'rented until ' + fmtDay(v.rental_until - 1))) : badge('active', 'owned'), v.rental_until == null ? `<button class="btn sm danger" data-run="sell vehicle ${v.id}" data-confirm="Sell ${esc(t.name)} ${v.id}?">Sell</button>` : '']); }), { empty: 'No vehicles.' })}</div>
     <div class="grid2"><div class="panel"><h2>Tools</h2>${table(['Tool', 'Count', ''], Object.entries(c.tools).filter(([, n]) => n > 0).map(([k, n]) => tr([esc((ST.tools[k] || {}).name || k), n, `<button class="btn sm" data-run="sell tool ${k}" data-confirm="Sell one ${esc((ST.tools[k] || {}).name || k)}?">Sell one</button>`])))}</div>
-    <div class="panel"><h2>Stock</h2>${table(['Product', 'Count'], Object.entries(c.inventory).filter(([, n]) => n > 0).map(([k, n]) => tr([esc(prod(k) ? prod(k).name : k), n])), { empty: 'Nothing in stock.' })}</div></div>`;
+    <div class="panel"><div class="panel-head"><h2>Stock</h2><div class="actions"><a href="#/stock">Stock room →</a></div></div>${table(['Product', 'Count'], Object.entries(c.inventory).filter(([, n]) => n > 0).map(([k, n]) => tr([esc(prod(k) ? prod(k).name : k), { r: n }])), { empty: 'Nothing in stock.' })}</div></div>${rentalsPanel(c)}`;
+  wireRentals($('#main'));
 });
 
 // ================================================================ CONTRACTS & SUPPLIERS

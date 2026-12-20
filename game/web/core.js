@@ -122,7 +122,7 @@ function table(cols, rows, opts = {}) {
   });
   return `<table class="list"><thead><tr>${cols.map((c, i) => `<th${right[i] ? ' class="r"' : ''}>${esc(c)}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table>`;
 }
-const tr = (cells, href) => `<tr${href ? ` class="click" data-href="${esc(href)}"` : ''}>${cells.map((c) => (typeof c === 'object' && c && c.r ? `<td class="r nowrap">${c.r}</td>` : `<td>${c ?? ''}</td>`)).join('')}</tr>`;
+const tr = (cells, href) => `<tr${href ? ` class="click" data-href="${esc(href)}"` : ''}>${cells.map((c) => (typeof c === 'object' && c && 'r' in c ? `<td class="r nowrap">${c.r}</td>` : `<td>${c ?? ''}</td>`)).join('')}</tr>`;
 
 // ---------------------------------------------------------------- modal / toast
 function toast(msg, type = '') {
@@ -282,7 +282,7 @@ const NAV = [
   { sec: 'Sales' }, { href: '#/requests', ico: '☎', label: 'Requests', badge: () => vals(co().requests).filter((r) => r.status === 'open').length, amber: true },
   { href: '#/calcs', ico: '∑', label: 'Calculations' }, { href: '#/quotes', ico: '❝', label: 'Quotes', badge: () => vals(co().quotes).filter((q) => ['countered', 'late'].includes(q.status)).length },
   { href: '#/customers', ico: '☺', label: 'Customers' },
-  { sec: 'Work' }, { href: '#/wo', ico: '🛠', label: 'Work orders' }, { href: '#/planning', ico: '▤', label: 'Planning board' }, { href: '#/purchasing', ico: '🛒', label: 'Purchasing' },
+  { sec: 'Work' }, { href: '#/wo', ico: '🛠', label: 'Work orders' }, { href: '#/planning', ico: '▤', label: 'Planning board' }, { href: '#/purchasing', ico: '🛒', label: 'Purchasing' }, { href: '#/stock', ico: '▣', label: 'Stock room', badge: () => (co()._stock || []).filter((r) => r.short > 0).length, amber: true },
   { sec: 'Company' }, { href: '#/staff', ico: '👥', label: 'Staff' }, { href: '#/fields', ico: '⑂', label: 'Technical fields' }, { href: '#/assets', ico: '🚐', label: 'Vehicles & tools' }, { href: '#/contracts', ico: '✍', label: 'Contracts & suppliers' },
   { sec: 'Finance' }, { href: '#/finance', ico: '€', label: 'Finance' }, { href: '#/bank', ico: '🏦', label: 'Bank & loans' }, { href: '#/taxes', ico: '§', label: 'Taxes', badge: () => vals(co().tax.returns).filter((x) => x.status === 'open' && x.deadline <= S.day + 14).length },
   { sec: 'World' }, { href: '#/map', ico: '🗺', label: 'Map of Kaldoria' }, { href: '#/news', ico: '📰', label: 'News & regulations' }, { href: '#/market', ico: '🏢', label: 'Group & market' }, { href: '#/tenders', ico: '📋', label: 'Tenders' }, { href: '#/players', ico: '🏆', label: 'Players' },

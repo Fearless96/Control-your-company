@@ -447,6 +447,100 @@ class Multiplayer(unittest.TestCase):
         server.stop()
 
 
+class StockAndApprentices(unittest.TestCase):
+    def _game(self):
+        random.seed(11)
+        g = Game(mode="single")
+        pid = g.add_player("S")
+        g.connected = {pid}
+        g.create_company_for(pid, "Stock BV", "electrical", "Brightwater")
+        return g, pid, g.active(pid)
+
+    def test_stock_room(self):
+        g, pid, comp = self._game()
+        m = next(p for p in g.s["world"]["products"].values() if p["status"] == "active")
+        self.assertIn("empty", run(g, pid, "stock"))
+        self.assertIn("Minimum stock", run(g, pid, "stock min %s 3" % m["id"]))
+        out = run(g, pid, "stock")
+        self.assertIn("order 3", out)
+        self.assertIn("Ordered", run(g, pid, "stock order"))
+        self.assertIn("Nothing is below", run(g, pid, "stock order"), "what is on order counts")
+        for _ in range(60):
+            run(g, pid, "end")
+            if comp["inventory"].get(m["id"]):
+                break
+        self.assertEqual(comp["inventory"].get(m["id"]), 3)
+        comp["inventory"][m["id"]] = 1
+        run(g, pid, "stock auto on")
+        before = len(comp["pos"])
+        for _ in range(3):
+            run(g, pid, "end")
+        self.assertGreater(len(comp["pos"]), before, "automatic reordering orders the shortfall")
+        self.assertIn("Ordered", run(g, pid, "stock order %s 2" % m["id"]))
+
+    def test_apprentice_planned_with_technician(self):
+        g, pid, comp = self._game()
+        tech, appr = list(comp["employees"])
+        self.assertEqual(comp["employees"][appr]["mentor"], tech, "the starting apprentice works with the technician")
+        run(g, pid, "pair %s none" % appr)
+        from cyc import company
+        req = next(iter(comp["requests"].values()))
+        w = company.create_workorder(g, comp, req["customer"], req["job"], req.get("model"), req.get("qty", 1), 1000, g.s["day"] + 10)
+        wo = w["id"]
+        run(g, pid, "assign %s %s" % (wo, tech))
+        self.assertEqual(comp["workorders"][wo]["crew"], [tech])
+        run(g, pid, "assign %s +%s" % (wo, appr))
+        self.assertEqual(comp["workorders"][wo]["crew"], [tech, appr], "+ adds to the crew")
+        run(g, pid, "assign %s %s" % (wo, appr))
+        out = run(g, pid, "pair %s %s" % (appr, tech))
+        self.assertIn("works with", out)
+        out = run(g, pid, "assign %s %s" % (wo, tech))
+        self.assertIn("comes along", out)
+        self.assertEqual(comp["workorders"][wo]["crew"], [tech, appr])
+        run(g, pid, "assign %s %s solo" % (wo, tech))
+        self.assertEqual(comp["workorders"][wo]["crew"], [tech])
+        self.assertIn("not an apprentice", run(g, pid, "pair %s %s" % (tech, appr)))
+        self.assertIn("with", run(g, pid, "staff"))
+
+
+    def test_rent_between_dates(self):
+        g, pid, comp = self._game()
+        from cyc.util import fmt_day, add_workdays
+        from cyc.util import date_of
+        day = g.s["day"]
+        start, end = add_workdays(day, 3), add_workdays(day, 6)
+        iso = lambda d: str(date_of(d))
+        out = run(g, pid, "rent large_van %s %s" % (iso(start), iso(end)))
+        self.assertIn("Rented", out)
+        vid = next(v for v in comp["vehicles"] if comp["vehicles"][v].get("rental_until"))
+        self.assertEqual(comp["vehicles"][vid]["status"], "reserved")
+        out = run(g, pid, "rent tool core_drill %s %s" % (iso(start), iso(end)))
+        self.assertIn("Rented Core drill", out)
+        self.assertIn("in the past", run(g, pid, "rent large_van 2020-01-01 2020-01-05"))
+        self.assertIn("before the start", run(g, pid, "rent tool core_drill %s %s" % (iso(end), iso(start))))
+        self.assertIn("booked", run(g, pid, "rentals"))
+        cash = comp["cash"]
+        while g.s["day"] < start:
+            run(g, pid, "end")
+        self.assertEqual(comp["vehicles"][vid]["status"], "active", "delivered on the first day")
+        from cyc import commands_rental
+        own = comp["tools"].get("core_drill", 0)
+        self.assertEqual(commands_rental.tools_on(comp, g.s["day"]).get("core_drill", 0), own + 1)
+        self.assertEqual(commands_rental.tools_on(comp, day).get("core_drill", 0), own, "not before the first day")
+        while g.s["day"] <= end + 1:
+            run(g, pid, "end")
+        self.assertNotIn(vid, comp["vehicles"], "collected after the last day")
+        self.assertEqual(commands_rental.tools_on(comp, g.s["day"]).get("core_drill", 0), own)
+        self.assertLess(comp["cash"], cash)
+        # cancelling before the start is free
+        run(g, pid, "rent tool cable_puller +5 +8")
+        rid = [r for r in comp["tool_rentals"].values() if r["status"] == "booked"][0]["id"]
+        self.assertIn("cancelled", run(g, pid, "rent cancel %s" % rid))
+        run(g, pid, "rent small_van 3")
+        v2 = [v for v in comp["vehicles"].values() if v.get("rental_until")][0]
+        self.assertEqual(v2["status"], "active", "rent for N days starts today")
+
+
 class GameWindow(unittest.TestCase):
     """The game window: a local web server that runs the same game commands."""
 

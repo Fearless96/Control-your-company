@@ -31,10 +31,13 @@ def new_company(g, owner, name, field, city, cash=50000, starter=True):
     g.s["companies"][cid] = comp
     if starter and field:
         cert = data.FIELDS[field]["cert"]
+        starters = []
         for role, skill, certs in (("technician", 2, [cert]), ("apprentice", 1, [])):
             e = make_employee(g, role, skill, certs)
             e["email"] = email_for(e["name"], domain_for(name))
             comp["employees"][e["id"]] = e
+            starters.append(e)
+        starters[1]["mentor"] = starters[0]["id"]     # the apprentice works with the technician
         for jid, job in data.JOBS.items():
             if job["field"] == field:
                 for t in job["tools"]:
@@ -66,6 +69,9 @@ def ensure(comp):
     bank.sync(comp)
     comp.setdefault("calcs", {})
     comp.setdefault("rfqs", {})
+    comp.setdefault("stock_min", {})
+    comp.setdefault("stock_auto", False)
+    comp.setdefault("tool_rentals", {})
     for e in comp["employees"].values():
         e.setdefault("slacking", 0)
         e.setdefault("perf", [])
@@ -481,8 +487,14 @@ def wo_blockers(g, comp, wo, day, used_emps=(), used_veh=(), tool_use=None, appl
     crew = [comp["employees"][e] for e in wo["crew"] if e in avail and e not in used_emps
             and comp["employees"][e]["role"] != "office"]
     veh = comp["vehicles"].get(wo["vehicle"]) if wo["vehicle"] else None
+    if veh and veh["status"] == "reserved" and veh.get("rental_from", day) <= day:
+        veh = dict(veh, status="active")          # rental van delivered on its first day
     if not veh or veh["status"] != "active":
-        blockers.append("no vehicle assigned" if not veh else "vehicle not delivered yet")
+        blockers.append("no vehicle assigned" if not veh else "rental van is booked from %s" % fmt_day(veh["rental_from"])
+                        if veh["status"] == "reserved" else "vehicle not delivered yet")
+        veh = None
+    elif veh.get("rental_until") is not None and day >= veh["rental_until"]:
+        blockers.append("the rental of %s has ended" % veh["id"])
         veh = None
     elif veh["id"] in used_veh:
         blockers.append("vehicle is in use on another job")
@@ -502,6 +514,8 @@ def wo_blockers(g, comp, wo, day, used_emps=(), used_veh=(), tool_use=None, appl
     if crew and len(crew) < job["crew"]:
         blockers.append("needs at least %d crew" % job["crew"])
     certs, tools = world.job_requirements(g, wo["job"])
+    from . import commands_rental
+    have_tools = commands_rental.tools_on(comp, day)
     have = set()
     for e in crew:
         have |= set(e["certs"])
@@ -509,7 +523,7 @@ def wo_blockers(g, comp, wo, day, used_emps=(), used_veh=(), tool_use=None, appl
         if crew and ct not in have:
             blockers.append("crew lacks '%s'" % data.COURSES[ct]["name"])
     for t in tools:
-        if comp["tools"].get(t, 0) - tool_use.get(t, 0) < 1:
+        if have_tools.get(t, 0) - tool_use.get(t, 0) < 1:
             blockers.append("tool missing or in use: %s" % data.TOOLS[t]["name"])
     return blockers, crew, veh
 
@@ -568,8 +582,10 @@ def process_work(g, comp, day):
             wo["briefed"] = True
             g.company_event(comp, c("SLOW START", "yellow") + " %s: the crew was not briefed and lost half a day figuring out the job (use 'brief')." % wo["id"])
         wo["hours_done"] += hours
+        ids = {x["id"] for x in crew}
         for e in crew:
-            e["xp"] += 1
+            # an apprentice next to their own technician learns twice as fast
+            e["xp"] += 2 if e["role"] == "apprentice" and e.get("mentor") in ids else 1
             if e["xp"] >= 45 * e["skill"] and e["skill"] < 5:
                 e["xp"] = 0
                 e["skill"] += 1
@@ -696,19 +712,16 @@ def company_day(g, comp, day):
                     if po["item"]:
                         comp["inventory"][po["item"]] = comp["inventory"].get(po["item"], 0) + po["qty"]
                     g.company_event(comp, "DELIVERED %s x%d to stock (%s)." % (po["name"], po["qty"], po["id"]))
-    # rentals
-    for vid, v in list(comp["vehicles"].items()):
-        if v.get("rental_until") is not None:
-            ledger(g, comp, -data.VEHICLES[v["type"]]["rent"], "Rental %s" % vid, pl="cost")
-            if day >= v["rental_until"]:
-                del comp["vehicles"][vid]
-                g.company_event(comp, "Rental vehicle %s was returned." % vid)
-                for wo in comp["workorders"].values():
-                    if wo["vehicle"] == vid:
-                        wo["vehicle"] = None
+    # rentals (vans and equipment)
+    from . import commands_rental
+    commands_rental.daily(g, comp, day)
     # the work itself
     if wd:
         process_work(g, comp, day)
+    # stock room: automatic reordering
+    if wd:
+        from . import commands_stock
+        commands_stock.daily(g, comp, day)
     # quote responses
     calc.quotes_daily(g, comp, day)
     # candidate responses
