@@ -92,6 +92,7 @@ def _company(g, pid, comp):
             w["_days"] = max(1, int(math.ceil(w["_hours"] / float(sch.HOURS))))
             w["_slots"] = sch.slots(g, comp, comp["workorders"][wid])
             w["_mat"] = sch.materials_day(comp, w)
+            w["_missed"] = co.missed_open(w, day)
             if w["_slots"]:
                 w["_end"] = w["_slots"][-1][0]
             for e in w["crew"]:

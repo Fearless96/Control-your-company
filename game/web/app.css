@@ -427,3 +427,11 @@ input.min-in { width: 70px; text-align: right; padding: 4px 6px; }
 .legend i.lg.s-scheduled { background: #6a52b3; } .legend i.lg.s-in_progress { background: #d98a1c; } .legend i.lg.blocked { background: var(--panel); box-shadow: inset 4px 0 0 var(--bad); border: 1px solid var(--line); }
 .legend i.lg.dl { background: #1c7ed6; } .legend i.lg.dl.stock { background: #4c6ef5; } .legend i.lg.dl.late { background: #e8590c; } .legend i.lg.dl.rent { background: #0b7285; }
 .pool-card .mat { color: #1c7ed6; font-size: 11px; margin-top: 2px; }
+
+/* missed planned work */
+.badge.missed { background: #fde2e1; color: #b42318; border: 1px solid #f5b5b0; cursor: help; }
+.badge.missed-old { background: #f1f3f5; color: #6b7785; cursor: help; }
+html[data-theme="dark"] .badge.missed { background: #4a1c1a; color: #ffb4ab; border-color: #7a2d28; }
+html[data-theme="dark"] .badge.missed-old { background: #2a3236; color: #9aa7ad; }
+.count.warn { background: #b42318 !important; color: #fff !important; }
+.missed-panel td { color: var(--bad); }

@@ -528,6 +528,18 @@ def wo_blockers(g, comp, wo, day, used_emps=(), used_veh=(), tool_use=None, appl
     return blockers, crew, veh
 
 
+def note_missed(wo, day, hour, why):
+    """Remember a planned day on which the work did not happen."""
+    wo["missed"] = (wo.get("missed", []) + [{"day": day, "hour": hour, "why": why}])[-40:]
+
+
+def missed_open(wo, today):
+    """Missed planned days since the work order was last (re)planned, plus a start that has passed unnoticed."""
+    since = wo.get("replanned", -1)
+    out = [m for m in wo.get("missed", []) if m["day"] >= since]
+    return out
+
+
 def process_work(g, comp, day):
     """Each person, van and tool has an 8-hour day; work orders fill it from their start time."""
     from . import scheduling as sch, commands_rental
@@ -551,6 +563,7 @@ def process_work(g, comp, day):
                 blockers = ["the crew or van is busy on another job all day"]
         if blockers:
             wo["delay_days"] += 1
+            note_missed(wo, day, start_hour(wo), "; ".join(blockers))
             g.company_event(comp, c("BLOCKED", "red") + " %s (%s): %s" % (wo["id"], job["name"], "; ".join(blockers)))
             if wo["delay_days"] in (5, 15):
                 cust = comp["customers"].get(wo["customer"])
@@ -579,6 +592,7 @@ def process_work(g, comp, day):
             if not wo["informed"] and random.random() < 0.35:
                 wo["informed"] = True
                 wo["delay_days"] += 1
+                note_missed(wo, day, h0, "the customer was not home (not informed)")
                 g.company_event(comp, c("LOST DAY", "yellow") + " %s: the customer was not home - nobody told them you were coming (use 'notify')." % wo["id"])
                 continue
         # every person on the job does one hour of work per hour on site (the work is shared out)

@@ -266,18 +266,26 @@ async function maintenanceDialog(cuId) {
 }
 
 // ================================================================ WORK ORDERS
+// a tag for planned work that did not happen
+const missedTag = (w) => {
+  const open = w._missed || []; const all = w.missed || [];
+  if (open.length) return `<span class="badge missed" title="${esc(open.map((m) => `${fmtDay(m.day)} ${String(8 + m.hour).padStart(2, '0')}:00 - ${m.why}`).join('\n'))}">missed ×${open.length}</span>`;
+  if (all.length) return `<span class="badge missed-old" title="${esc(all.map((m) => `${fmtDay(m.day)} - ${m.why}`).join('\n'))}">missed ×${all.length} earlier</span>`;
+  return '';
+};
+
 route(/^\/wo$/, () => {
   const c = co();
   const tab = PREF.get('wo-tab', 'active');
-  const filt = { active: (w) => ACTIVE_WO.includes(w.status) || w.status === 'subcontracted', invoice: (w) => w.status === 'completed', all: () => true };
+  const filt = { active: (w) => ACTIVE_WO.includes(w.status) || w.status === 'subcontracted', missed: (w) => ACTIVE_WO.includes(w.status) && (w._missed || []).length > 0, invoice: (w) => w.status === 'completed', all: () => true };
   const list = sortBy(vals(c.workorders).filter(filt[tab]), (w) => (w.scheduled ?? 1e9) * 1000 + idNum(w.id));
   const n = (f) => vals(c.workorders).filter(f).length;
   const pc = page('Work orders', `<a class="btn" href="#/planning">▤ Planning board</a>`);
-  pc.innerHTML = `<div class="tabs"><a data-tab="active" class="${tab === 'active' ? 'active' : ''}">Active <span class="count">${n(filt.active)}</span></a><a data-tab="invoice" class="${tab === 'invoice' ? 'active' : ''}">To invoice <span class="count">${n(filt.invoice)}</span></a><a data-tab="all" class="${tab === 'all' ? 'active' : ''}">All</a></div>
+  pc.innerHTML = `<div class="tabs"><a data-tab="active" class="${tab === 'active' ? 'active' : ''}">Active <span class="count">${n(filt.active)}</span></a><a data-tab="missed" class="${tab === 'missed' ? 'active' : ''}">Missed <span class="count ${n(filt.missed) ? 'warn' : ''}">${n(filt.missed)}</span></a><a data-tab="invoice" class="${tab === 'invoice' ? 'active' : ''}">To invoice <span class="count">${n(filt.invoice)}</span></a><a data-tab="all" class="${tab === 'all' ? 'active' : ''}">All</a></div>
     <div class="panel flush">${table(['WO', 'Customer', 'City', 'Job', 'Price', 'Status', 'Date', 'Crew', 'Vehicle', 'Materials', 'Progress', 'Problems'], list.map((w) => {
       const cu = cust(w.customer);
       const v = w.vehicle && c.vehicles[w.vehicle];
-      return tr([`<b>${w.id}</b>`, esc(cu.name), esc(cu.city), esc(jobName(w.job)), { r: money(w.price) }, badge(w.status), w.scheduled != null ? esc(fmtDay(w.scheduled)) : `<span class="muted">promised ${esc(fmtDay(w.promised))}</span>`,
+      return tr([`<b>${w.id}</b>`, esc(cu.name), esc(cu.city), esc(jobName(w.job)), { r: money(w.price) }, badge(w.status) + ' ' + missedTag(w), w.scheduled != null ? esc(fmtDay(w.scheduled)) : `<span class="muted">promised ${esc(fmtDay(w.promised))}</span>`,
         esc(w.crew.map((e) => emp(e).name.split(' ')[0]).join(', ') || '-'), v ? esc(ST.vehicles[v.type].name) : '-', w.materials_ready ? '✓' : w.po ? 'ordered' : (ST.jobs[w.job].system || ST.jobs[w.job].materials ? '<span class="t-red">no</span>' : '-'),
         `<div class="progress" style="width:70px"><i style="width:${(100 * w.hours_done / w.hours_total) || 0}%"></i></div>`,
         (w._blockers || []).length ? `<span class="blocker">${esc(w._blockers[0])}${w._blockers.length > 1 ? ` (+${w._blockers.length - 1})` : ''}</span>` : (w.status === 'completed' ? `<button class="btn sm primary" data-run="invoice ${w.id}">Invoice</button>` : '')], '#/wo/' + w.id);
@@ -290,7 +298,7 @@ route(/^\/wo\/(WO\d+)$/, (id) => {
   if (!w) { page('Work order not found'); return; }
   const cu = cust(w.customer); const job = ST.jobs[w.job]; const m = prod(w.model);
   const open = ACTIVE_WO.includes(w.status);
-  const pc = page(`Work order ${id} ${badge(w.status)}`, [
+  const pc = page(`Work order ${id} ${badge(w.status)} ${missedTag(w)}`, [
     open && !w.po && (job.system || job.materials) ? `<button class="btn" id="orderBtn">🛒 Order materials</button>` : '',
     open ? `<button class="btn" data-run="notify ${id}">✉ Inform customer</button><button class="btn" data-run="brief ${id}">📋 Brief crew</button>` : '',
     w.status === 'in_progress' ? `<button class="btn" data-run="visit ${id}" data-show="modal">👁 Visit site</button>` : '',
@@ -315,6 +323,8 @@ route(/^\/wo\/(WO\d+)$/, (id) => {
       <div class="panel"><div class="panel-head"><h2>Checklist</h2></div><ul class="checklist">
         ${open ? (blockers.length ? blockers.map((b) => `<li class="no">${esc(b)}</li>`).join('') : '<li>Everything is ready for work</li>') : `<li>${esc(w.status)}</li>`}
         ${open && !w.informed ? '<li class="no">Customer not informed of the date</li>' : ''}${open && !w.briefed ? '<li class="no">Crew not briefed</li>' : ''}</ul></div>
+      ${(w.missed || []).length ? `<div class="panel missed-panel"><div class="panel-head"><h2>Missed planning ${missedTag(w)}</h2>${open && (w._missed || []).length ? `<div class="actions"><button class="btn sm primary" data-run="schedule ${id} first">Replan at first free time</button></div>` : ''}</div>
+        ${table(['Planned day', 'Time', 'Why the work did not happen', ''], sortBy(w.missed, (m) => -m.day).map((m) => tr([esc(fmtDay(m.day)), String(8 + m.hour).padStart(2, '0') + ':00', esc(m.why), (w._missed || []).includes(m) || (w._missed || []).some((x) => x.day === m.day && x.why === m.why) ? '<span class="badge missed">open</span>' : '<span class="badge missed-old">replanned</span>'])))}</div>` : ''}
       ${rfqs.length ? `<div class="panel"><h2>Requests for quotation</h2>${table(['RFQ', 'Company', 'Status', 'Price', 'Start', 'Valid until', ''], rfqs.map((r) => tr([r.id, esc(r.name), badge(r.status), { r: r.price ? money(r.price) : '-' }, r.start != null ? esc(fmtDay(r.start)) : '-', r.valid_until != null ? esc(fmtDay(r.valid_until)) : '-',
         r.status === 'quoted' ? `<button class="btn sm ok" data-run="rfq accept ${r.id}">Accept</button> <button class="btn sm" data-run="rfq decline ${r.id}">Decline</button>` : ''])))}</div>` : ''}
     </div>

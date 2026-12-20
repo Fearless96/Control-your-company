@@ -990,7 +990,8 @@ def cmd_wo(g, pid, comp, args, rest):
             continue
         cu = comp["customers"].get(w["customer"], {"name": "?"})
         prog = "%d%%" % (100 * w["hours_done"] / w["hours_total"]) if w["hours_total"] else "-"
-        rows.append([w["id"], cu["name"][:20], data.JOBS[w["job"]]["name"], money(w["price"]), w["status"],
+        mo = co.missed_open(w, g.s["day"]) if w["status"] in ("scheduled", "in_progress") else []
+        rows.append([w["id"], cu["name"][:20], data.JOBS[w["job"]]["name"], money(w["price"]), w["status"] + (c(" MISSED x%d" % len(mo), "red") if mo else ""),
                      fmt_day(w["scheduled"])[4:] if w["scheduled"] is not None else "-", ",".join(w["crew"]) or "-",
                      w["vehicle"] or "-", "yes" if w["materials_ready"] else ("ordered" if w["po"] else "no"), prog])
     return table(["WO", "Customer", "Job", "Price", "Status", "Date", "Crew", "Veh", "Materials", "Done"], rows) if rows else "No work orders."
@@ -1040,6 +1041,8 @@ def cmd_plan(g, pid, comp, args, rest):
         lines.append(c("Ready to go!", "green", "b") if not bl else c("Problems on %s: %s" % (fmt_day(check_day), "; ".join(bl)), "yellow"))
     if w["delay_days"]:
         lines.append("Delay days so far: %d" % w["delay_days"])
+    for m in w.get("missed", [])[-5:]:
+        lines.append(c("MISSED %s %02d:00: %s" % (fmt_day(m["day"]), 8 + m["hour"], m["why"]), "red"))
     return "\n".join(lines)
 
 
@@ -1154,6 +1157,8 @@ def _set_schedule(g, comp, w, d, h):
             w["id"], fmt_day(d), sch.clock(h), sch.describe(conf),
             " First free time: %s %s ('schedule %s first')." % (fmt_day(free[0]), sch.clock(free[1]), w["id"]) if free else ""))
     changed = w["scheduled"] != d or w.get("start_hour", 0) != h
+    if changed and w.get("missed"):
+        w["replanned"] = g.s["day"]          # the missed days are dealt with
     w["scheduled"] = d
     w["start_hour"] = h
     w["status"] = "scheduled"

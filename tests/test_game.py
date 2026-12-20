@@ -586,6 +586,28 @@ class StockAndApprentices(unittest.TestCase):
         self.assertIn(a["status"], ("completed", "in_progress"))
         self.assertIn("08:00-16:00", COMMANDS["calendar"].__doc__)
 
+    def test_missed_planning_is_tagged(self):
+        g, pid, comp = self._game()
+        from cyc import company
+        tech = list(comp["employees"])[0]
+        cu = next(iter(comp["customers"]))
+        w = company.create_workorder(g, comp, cu, "elec_fusebox", None, 1, 900, g.s["day"] + 2)   # materials not ordered
+        run(g, pid, "assign %s %s solo" % (w["id"], tech))
+        run(g, pid, "schedule %s tomorrow 09:00" % w["id"])
+        for _ in range(2):
+            run(g, pid, "end")
+        self.assertTrue(w.get("missed"), "the planned day was missed")
+        self.assertIn("materials", w["missed"][0]["why"])
+        self.assertEqual(w["missed"][0]["hour"], 1)
+        self.assertTrue(company.missed_open(w, g.s["day"]))
+        self.assertIn("MISSED", run(g, pid, "wo"))
+        self.assertIn("MISSED", run(g, pid, "plan %s" % w["id"]))
+        w["materials_ready"] = True
+        run(g, pid, "schedule %s first" % w["id"])
+        self.assertFalse(company.missed_open(w, g.s["day"]), "replanning deals with it")
+        self.assertNotIn("MISSED x", run(g, pid, "wo"))
+        self.assertTrue(w["missed"], "the history stays")
+
 
 class GameWindow(unittest.TestCase):
     """The game window: a local web server that runs the same game commands."""
