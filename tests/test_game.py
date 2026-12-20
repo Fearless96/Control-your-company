@@ -1,0 +1,238 @@
+"""Smoke tests: a bot plays the game for a long time, every command gets
+exercised, and a multiplayer session runs over real sockets."""
+import os
+import random
+import socket
+import sys
+import tempfile
+import threading
+import time
+import json
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "game"))
+os.environ["XDG_DATA_HOME"] = tempfile.mkdtemp()
+os.environ["APPDATA"] = os.environ["XDG_DATA_HOME"]
+
+from cyc import engine, world, data, net, storage, VERSION  # noqa: E402
+from cyc.engine import Game, COMMANDS  # noqa: E402
+from cyc.util import strip  # noqa: E402
+
+
+def run(g, pid, line):
+    out = strip(g.execute(pid, line))
+    assert "Internal error" not in out, out
+    return out
+
+
+def bot_day(g, pid):
+    comp = g.active(pid)
+    for r in list(comp["requests"].values()):
+        if r["status"] == "open":
+            if world.job_banned(g, r["job"]):
+                run(g, pid, "refuse %s" % r["id"])
+                continue
+            est = strip(g.execute(pid, "estimate %s" % r["id"]))
+            if "Requirements missing" in est and ("license" in est or "nobody has" in est or len(comp["workorders"]) > 12):
+                run(g, pid, "refuse %s" % r["id"])
+                continue
+            fair = world.fair_price(g, r["job"], r["model"], r["qty"])
+            m = g.s["world"]["products"].get(r["model"]) if r["model"] else None
+            extra = ""
+            if m and m["status"] == "discontinued":
+                extra = " model=%s" % world.successor(g, m)["id"]
+            run(g, pid, "quote %s %d%s" % (r["id"], fair * random.uniform(0.85, 1.15), extra))
+    for q in list(comp["quotes"].values()):
+        if q["status"] == "countered":
+            run(g, pid, random.choice(["quote accept %s", "quote counter %s 99999", "quote withdraw %s"]) % q["id"]
+                if random.random() < 0.3 else "quote accept %s" % q["id"])
+    techs = [e["id"] for e in comp["employees"].values() if e["role"] != "office" and e["status"] == "active"]
+    vans = list(comp["vehicles"])
+    for w in list(comp["workorders"].values()):
+        if w["status"] == "planning":
+            m = g.s["world"]["products"].get(w["model"]) if w["model"] else None
+            if m and m["status"] == "discontinued" and not w["po"]:
+                run(g, pid, "model %s %s" % (w["id"], world.successor(g, m)["id"]))
+            if not w["po"] and not w["materials_ready"]:
+                run(g, pid, "order %s" % w["id"])
+            if techs:
+                run(g, pid, "assign %s %s" % (w["id"], " ".join(techs[:3])))
+            if vans:
+                best = max(vans, key=lambda v: data.VEHICLES[comp["vehicles"][v]["type"]]["cargo"])
+                run(g, pid, "vehicle %s %s" % (w["id"], best))
+            po = comp["pos"].get(w["po"])
+            d = max(g.s["day"], po["promised"] if po else g.s["day"])
+            run(g, pid, "schedule %s +%d" % (w["id"], max(1, d - g.s["day"])))
+            run(g, pid, "notify %s" % w["id"])
+            run(g, pid, "brief %s" % w["id"])
+            out = run(g, pid, "plan %s" % w["id"])
+            for t in data.TOOLS:
+                if data.TOOLS[t]["name"] + " (MISSING)" in out and comp["cash"] > 5000:
+                    run(g, pid, "buy tool %s" % t)
+            if "too small" in out or "zero-emission" in out:
+                kind = "ev_large_van" if "zero-emission" in out else "large_van"
+                run(g, pid, "rent %s 15" % kind)
+                vid = max(comp["vehicles"], key=lambda v: int(v[1:]))
+                run(g, pid, "vehicle %s %s" % (w["id"], vid))
+        elif w["status"] == "completed":
+            run(g, pid, "invoice %s" % w["id"])
+    if comp["deposits"]:
+        run(g, pid, "process")
+    if any(b["status"] == "unpaid" for b in comp["bills"].values()) and comp["cash"] > 0:
+        run(g, pid, "pay all")
+    for i in comp["invoices"].values():
+        if i["status"] == "sent" and g.s["day"] > i["due"]:
+            run(g, pid, "remind %s" % i["id"])
+
+
+EXTRA = ["status", "inbox", "read all", "outbox", "customers", "requests all", "quotes all", "jobs", "wo all",
+         "calendar 5", "shop tools", "shop vehicles", "shop products", "shop products heatpump", "purchases all",
+         "assets", "staff", "jobmarket", "courses", "fields", "finance", "payments", "invoices", "bills",
+         "companies", "market", "offers", "news 5", "regs", "tenders", "leaderboard", "players", "help", "guide",
+         "help quote", "help finance", "time", "prospect", "advertise 300", "vacancy", "say hello"]
+
+
+class SinglePlayer(unittest.TestCase):
+    def test_long_game(self):
+        random.seed(7)
+        g = Game(mode="single")
+        pid = g.add_player("Tester")
+        g.connected = {pid}
+        g.create_company_for(pid, "Test Techniek", "electrical", "Utrecht")
+        comp = g.active(pid)
+        tech, appr = list(comp["employees"])
+        for day in range(420):
+            bot_day(g, pid)
+            if day % 7 == 0:
+                run(g, pid, random.choice(EXTRA))
+                cu = next(iter(comp["customers"]))
+                run(g, pid, "call %s" % cu)
+                run(g, pid, "email %s promo" % cu)
+                e = next(iter(comp["employees"]), None)
+                if e:
+                    run(g, pid, "call %s" % e)
+                run(g, pid, "msg staff good work everyone")
+            if day == 20:
+                run(g, pid, 'customer add name="Jan de Vries" type=consumer city=Utrecht street="Kerkstraat 4" email=jan@example.nl phone=0612345678')
+                run(g, pid, "customer edit %s notes=VIP" % list(comp["customers"])[-1])
+                run(g, pid, "request add %s elec_sockets" % list(comp["customers"])[-1])
+                run(g, pid, "rent large_van 10")
+                run(g, pid, "train %s cert_electrical" % appr)
+                run(g, pid, "loan 20000")
+            if day == 60:
+                cand = next(iter(comp["candidates"]), None)
+                if cand:
+                    run(g, pid, "hire %s" % cand)
+                run(g, pid, "train %s cert_solar" % tech)
+            if day == 120:
+                run(g, pid, "unlock solar")
+                run(g, pid, "promote %s" % appr)
+            if day == 150 and comp["cash"] > 40000:
+                run(g, pid, "found Sol BV | solar | Utrecht | 10000")
+            if day == 200:
+                b = next(iter(g.s["world"]["market"]))
+                run(g, pid, "offer %s %d" % (b, g.s["world"]["market"][b]["asking"]))
+            for t in g.s["world"]["tenders"].values():
+                if t["status"] == "open" and comp["id"] not in t["bids"] and data.JOBS[t["job"]]["field"] in comp["fields"]:
+                    run(g, pid, "bid %s %d" % (t["id"], t["fair"]))
+            run(g, pid, "end")
+            for _, text in g.drain():
+                assert "Internal error" not in text
+        done = sum(1 for w in comp["workorders"].values() if w["status"] in ("invoiced", "paid"))
+        self.assertGreater(done, 5, "bot should complete jobs")
+        print("\nafter %d days: cash %s, reputation %.0f, %d jobs invoiced, %d companies, regs %s" % (
+            g.s["day"], int(comp["cash"]), comp["reputation"], done, len(g.s["players"][pid]["companies"]), world.active_regs(g)))
+        # save/load round-trip
+        storage.save_game(g.s, "unit")
+        g2 = Game(storage.load_game("unit"))
+        self.assertEqual(g2.s["day"], g.s["day"])
+
+    def test_every_command_handles_bad_input(self):
+        g = Game(mode="single")
+        pid = g.add_player("Fuzz")
+        g.connected = {pid}
+        g.create_company_for(pid, "Fuzz BV", "plumbing", "Breda")
+        for name in COMMANDS:
+            for args in ("", " X999", " X999 abc", " 1 2 3", " all"):
+                if name in ("wait", "end"):
+                    continue
+                run(g, pid, name + args)
+
+
+class Multiplayer(unittest.TestCase):
+    def test_four_players_over_network(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        g = Game(mode="multi")
+        server = net.Server(g, port, "mp_test", "alice")
+        server.start()
+
+        def connect(name):
+            conn = socket.create_connection(("127.0.0.1", port))
+            conn.sendall((json.dumps({"type": "hello", "name": name, "version": VERSION}) + "\n").encode())
+            f = conn.makefile("r", encoding="utf-8")
+            return conn, f
+
+        def cmd(cl, line):
+            conn, f = cl
+            conn.sendall((json.dumps({"type": "cmd", "line": line}) + "\n").encode())
+            notes = []
+            while True:
+                msg = json.loads(f.readline())
+                if msg["type"] == "out":
+                    return strip(msg["text"]), notes
+                notes.append(strip(msg.get("text", "")))
+
+        def read_welcome(cl):
+            msg = json.loads(cl[1].readline())
+            self.assertEqual(msg["type"], "welcome")
+
+        clients = {}
+        for i, n in enumerate(["alice", "bob", "carol", "dave"]):
+            clients[n] = connect(n)
+            read_welcome(clients[n])
+            out, _ = cmd(clients[n], "newcompany %s Tech | %s | Utrecht" % (n.title(), data.ROOT_FIELDS[i % 3]))
+            self.assertIn("Welcome", out)
+        # a fifth player is refused
+        extra = connect("eve")
+        self.assertEqual(json.loads(extra[1].readline())["type"], "error")
+        # privacy: bob cannot inspect alice's company without an offer
+        alice_c = g.active("alice")["id"]
+        out, _ = cmd(clients["bob"], "inspect %s" % alice_c)
+        self.assertIn("private", out)
+        out, _ = cmd(clients["bob"], "wo %s" % next(iter(g.active("alice")["customers"])))
+        self.assertIn("No work order", out)
+        # day only advances when all four are ready
+        day = g.s["day"]
+        for n in ["alice", "bob", "carol"]:
+            cmd(clients[n], "end")
+        self.assertEqual(g.s["day"], day)
+        cmd(clients["dave"], "end")
+        self.assertGreater(g.s["day"], day)
+        # buying a friend's company
+        bob_comp = g.active("bob")
+        bob_comp["cash"] = 500000
+        out, _ = cmd(clients["bob"], "offer %s 60000" % alice_c)
+        self.assertIn("OF", out)
+        of = out.split()[1]
+        out, _ = cmd(clients["bob"], "inspect %s" % alice_c)
+        self.assertIn("Due diligence", out)
+        out, _ = cmd(clients["alice"], "counter %s 80000" % of)
+        out, _ = cmd(clients["bob"], "accept %s" % of)
+        self.assertEqual(g.s["companies"][alice_c]["owner"], "bob")
+        self.assertTrue(g.s["players"]["alice"]["companies"], "seller gets a new company with the money")
+        out, _ = cmd(clients["bob"], "companies")
+        self.assertIn(alice_c, out)
+        out, notes = cmd(clients["carol"], "say hi all")
+        out, _ = cmd(clients["alice"], "/force")
+        self.assertIn("advance", out)
+        for cl in clients.values():
+            cl[0].close()
+        time.sleep(0.2)
+        server.stop()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

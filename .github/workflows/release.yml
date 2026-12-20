@@ -1,0 +1,51 @@
+name: Test and release
+
+# Every push to main is tested on Windows, macOS and Linux. When game/VERSION
+# contains a version that has no GitHub release yet, the installer zip is
+# built and published automatically. Installed games pick up new versions
+# by themselves at start-up.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build installer zip
+        id: build
+        run: |
+          echo "version=$(cat game/VERSION)" >> "$GITHUB_OUTPUT"
+          python3 tools/build_zip.py
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ steps.build.outputs.version }}
+        run: |
+          if gh release view "v$V" >/dev/null 2>&1; then
+            echo "Release v$V already exists - refreshing its zip."
+            gh release upload "v$V" dist/*.zip --clobber
+          else
+            gh release create "v$V" dist/*.zip --title "Control your Company $V" --latest \
+              --notes "Download the zip, extract it and run Install-Windows.bat (Windows) or install.sh (macOS/Linux). Installed games update themselves automatically."
+          fi

@@ -1,0 +1,672 @@
+"""Company state and the daily simulation of one company."""
+import random
+
+from . import data, world
+from .util import (add_workdays, date_of, fmt_day, is_workday, money, person_name,
+                   business_name, street, email_for, phone, domain_for, poisson, c)
+
+HOURS_PER_DAY = 8
+
+
+# ================================================================== creation
+def make_employee(g, role, skill, certs, wage=None):
+    eid = g.new_id("E")
+    base = data.WAGES[role]
+    return {"id": eid, "name": person_name(), "role": role, "skill": skill, "certs": list(certs),
+            "wage": wage or int(base * (0.9 + 0.08 * skill) / 10) * 10, "status": "active",
+            "start_day": 0, "training": None, "xp": 0, "morale": random.randint(60, 85),
+            "last_contact": -99, "email": None, "phone": phone()}
+
+
+def new_company(g, owner, name, field, city, cash=50000, starter=True):
+    cid = g.new_id("C")
+    comp = {"id": cid, "name": name, "owner": owner, "hq": city, "fields": [field] if field else [],
+            "cash": cash, "reputation": 50, "loan": 0, "employees": {}, "candidates": {},
+            "tools": {}, "vehicles": {}, "inventory": {}, "customers": {}, "requests": {},
+            "quotes": {}, "workorders": {}, "pos": {}, "invoices": {}, "bills": {}, "deposits": {},
+            "inbox": [], "outbox": [], "ledger": [], "events": [], "licenses": {},
+            "advert_until": -1, "prospects_today": 0, "founded": g.s["day"], "parent": None}
+    g.s["companies"][cid] = comp
+    if starter and field:
+        cert = data.FIELDS[field]["cert"]
+        for role, skill, certs in (("technician", 2, [cert]), ("apprentice", 1, [])):
+            e = make_employee(g, role, skill, certs)
+            e["email"] = email_for(e["name"], domain_for(name))
+            comp["employees"][e["id"]] = e
+        for jid, job in data.JOBS.items():
+            if job["field"] == field:
+                for t in job["tools"]:
+                    comp["tools"][t] = 1
+        comp["tools"]["basic_toolkit"] = 2
+        vid = g.new_id("V")
+        comp["vehicles"][vid] = {"id": vid, "type": "small_van", "status": "active", "rental_until": None, "bought": g.s["day"]}
+        for _ in range(3):
+            random_customer(g, comp)
+        for cu in list(comp["customers"].values())[:2]:
+            jid = _pick_job(comp, cu["type"], g, comp["fields"])
+            if jid:
+                new_request(g, comp, cu["id"], jid)
+        refresh_candidates(g, comp)
+        mail(g, comp, "Chamber of Commerce", "Welcome, %s!" % name,
+             "Your company is registered in %s. You start with a certified technician, an apprentice, "
+             "a compact van and the basic tools for %s work. Type 'help' to see what you can do, and "
+             "'guide' for a quick walkthrough." % (city, data.FIELDS[field]["name"]))
+    return comp
+
+
+def company_from_market(g, owner, biz):
+    comp = new_company(g, owner, biz["name"], None, biz["city"], cash=biz["cash"], starter=False)
+    comp["fields"] = list(biz["fields"])
+    comp["employees"] = biz["employees"]
+    comp["tools"] = biz["tools"]
+    comp["vehicles"] = biz["vehicles"]
+    comp["reputation"] = biz["reputation"]
+    for _ in range(4):
+        random_customer(g, comp)
+    refresh_candidates(g, comp)
+    return comp
+
+
+# ================================================================== helpers
+def ledger(g, comp, amount, text):
+    comp["cash"] += amount
+    comp["ledger"].append({"day": g.s["day"], "amount": round(amount, 2), "text": text})
+    if len(comp["ledger"]) > 300:
+        del comp["ledger"][:100]
+
+
+def mail(g, comp, sender, subject, body, ref=None):
+    mid = g.new_id("MAIL")
+    comp["inbox"].append({"id": mid, "day": g.s["day"], "from": sender, "subject": subject,
+                          "body": body, "read": False, "ref": ref})
+    if len(comp["inbox"]) > 250:
+        comp["inbox"] = [m for m in comp["inbox"] if not m["read"]][-200:]
+    return mid
+
+
+def sent(g, comp, to, subject, body):
+    comp["outbox"].append({"id": g.new_id("OUT"), "day": g.s["day"], "to": to, "subject": subject, "body": body})
+    if len(comp["outbox"]) > 200:
+        del comp["outbox"][:50]
+
+
+def add_customer(g, comp, name, ctype, city, contact=None, email=None, tel=None, addr=None, notes=""):
+    cust_id = g.new_id("CU")
+    contact = contact or (name if ctype == "consumer" else person_name())
+    if email is None:
+        email = email_for(contact, domain_for(name) if ctype == "business" else None)
+    cu = {"id": cust_id, "name": name, "type": ctype, "contact": contact, "email": email,
+          "phone": tel or phone(), "street": addr or street(), "city": city, "notes": notes,
+          "created": g.s["day"], "last_call": -99, "jobs_done": 0, "satisfaction": None}
+    comp["customers"][cust_id] = cu
+    return cu
+
+
+def random_customer(g, comp, ctype=None, city=None):
+    ctype = ctype or ("business" if random.random() < 0.3 else "consumer")
+    if city is None:
+        near = sorted(data.CITIES, key=lambda x: world.distance(comp["hq"], x))
+        city = random.choice(near[:8])
+    name = person_name() if ctype == "consumer" else business_name()
+    return add_customer(g, comp, name, ctype, city)
+
+
+def available_employees(comp, day):
+    out = []
+    for e in comp["employees"].values():
+        if e["status"] != "active":
+            continue
+        t = e.get("training")
+        if t and t["start"] <= day <= t["end"]:
+            continue
+        out.append(e)
+    return out
+
+
+def productivity(e):
+    if e["role"] == "technician":
+        return 0.7 + 0.1 * e["skill"]
+    if e["role"] == "apprentice":
+        return 0.45 + 0.05 * e["skill"]
+    return 0.0
+
+
+def has_office(comp, day):
+    return any(e["role"] == "office" for e in available_employees(comp, day))
+
+
+def wage_mult(g):
+    return world.reg_effect(g, "wage")
+
+
+def monthly_costs(g, comp):
+    wages = sum(e["wage"] for e in comp["employees"].values() if e["status"] == "active") * wage_mult(g)
+    vmult = world.reg_effect(g, "vehicle")
+    veh = 0
+    for v in comp["vehicles"].values():
+        if v["status"] == "active" and not v.get("rental_until"):
+            spec = data.VEHICLES[v["type"]]
+            veh += spec["monthly"] * (1 if spec["electric"] else vmult)
+    rent = 800 + 120 * len(comp["employees"])
+    interest = comp["loan"] * 0.006
+    return {"wages": round(wages), "vehicles": round(veh), "rent": rent, "interest": round(interest)}
+
+
+def estimate_daily_hours(g, comp, wo, crew=None, day=None):
+    crew = crew if crew is not None else [comp["employees"][e] for e in wo["crew"] if e in comp["employees"]]
+    cust = comp["customers"].get(wo["customer"])
+    travel = 2 * world.distance(comp["hq"], cust["city"]) / 60.0 if cust else 1
+    return sum(max(0.5, HOURS_PER_DAY - travel) * productivity(e) for e in crew)
+
+
+def create_workorder(g, comp, customer, job, model, qty, price, promised, quote=None):
+    wid = g.new_id("WO")
+    wo = {"id": wid, "customer": customer, "job": job, "model": model, "qty": qty, "price": price,
+          "quote": quote, "promised": promised, "scheduled": None, "crew": [], "vehicle": None,
+          "status": "planning", "hours_total": data.JOBS[job]["hours"], "hours_done": 0.0,
+          "po": None, "materials_ready": False, "briefed": False, "informed": False,
+          "delay_days": 0, "started": None, "completed": None, "invoice": None, "satisfaction": None,
+          "created": g.s["day"], "notes": []}
+    comp["workorders"][wid] = wo
+    return wo
+
+
+def credit_hold(g, comp):
+    return any(b["status"] == "unpaid" and g.s["day"] > b["due"] + 30 for b in comp["bills"].values())
+
+
+def valuation(g, comp):
+    v = comp["cash"] - comp["loan"]
+    v += sum(i["amount"] for i in comp["invoices"].values() if i["status"] != "paid")
+    v += sum(d["amount"] for d in comp["deposits"].values())
+    v -= sum(b["amount"] for b in comp["bills"].values() if b["status"] == "unpaid")
+    for veh in comp["vehicles"].values():
+        if veh["status"] == "active" and not veh.get("rental_until"):
+            v += data.VEHICLES[veh["type"]]["price"] * 0.65
+    v += sum(data.TOOLS[t]["price"] * q * 0.5 for t, q in comp["tools"].items())
+    for mid, q in comp["inventory"].items():
+        m = g.s["world"]["products"].get(mid)
+        if m:
+            v += m["cost"] * q * 0.8
+    v += sum(3000 + 2000 * e["skill"] + 500 * len(e["certs"]) for e in comp["employees"].values()
+             if e["status"] == "active")
+    v += comp["reputation"] * 900
+    v += sum(data.FIELDS[f]["license"] for f in comp["fields"])
+    v += sum(wo["price"] * 0.15 for wo in comp["workorders"].values() if wo["status"] in ("planning", "scheduled", "in_progress"))
+    return round(v)
+
+
+# ================================================================== job market
+def refresh_candidates(g, comp):
+    comp["candidates"] = {}
+    n = random.randint(2, 4) + (3 if comp.get("vacancy_until", -1) >= g.s["day"] else 0)
+    all_fields = list(set(comp["fields"]) | set(data.ROOT_FIELDS))
+    for _ in range(n):
+        role = random.choices(["technician", "apprentice", "office"], [5, 3, 1])[0]
+        skill = random.randint(1, 4) if role != "apprentice" else random.randint(1, 2)
+        certs = []
+        if role == "technician":
+            f = random.choice(all_fields)
+            chain = []
+
+            def add(x):
+                for p in data.FIELDS[x]["requires"]:
+                    add(p)
+                if x not in chain:
+                    chain.append(x)
+            add(f)
+            if skill <= 2:
+                chain = [x for x in chain if not data.FIELDS[x]["requires"]] or chain[:1]
+            certs = [data.FIELDS[x]["cert"] for x in chain]
+            for extra in ("cert_fgas", "cert_height"):
+                if random.random() < 0.2:
+                    certs.append(extra)
+        e = make_employee(g, role, skill, certs)
+        e["wage"] = int(e["wage"] * (1 + 0.04 * len(certs)) * random.uniform(0.95, 1.12) * wage_mult(g) / 10) * 10
+        e["notice"] = random.choice([5, 10, 15, 20, 22])
+        e["offer"] = None
+        comp["candidates"][e["id"]] = e
+
+
+# ================================================================== requests
+def new_request(g, comp, customer_id, job_id, source="incoming", model_id=None):
+    job = data.JOBS[job_id]
+    cust = comp["customers"][customer_id]
+    if job["system"] and not model_id:
+        models = world.orderable_models(g, job["system"])
+        if models and random.random() < 0.75:
+            weights = [3 if m["status"] == "active" else 1 for m in models]
+            model_id = random.choices(models, weights)[0]["id"]
+    qty = job.get("qty", 1)
+    rid = g.new_id("R")
+    req = {"id": rid, "customer": customer_id, "job": job_id, "model": model_id, "qty": qty,
+           "desired": add_workdays(g.s["day"], random.randint(8, 30) + job["hours"] // 8),
+           "budget": random.uniform(0.85, 1.32), "created": g.s["day"],
+           "expires": add_workdays(g.s["day"], random.randint(6, 12)), "status": "open", "source": source}
+    comp["requests"][rid] = req
+    m = g.s["world"]["products"].get(model_id) if model_id else None
+    body = "Hello,\n\nWe would like a quote for: %s%s.\nLocation: %s, %s\nPreferred start: around %s.\n" % (
+        job["name"], (" with a %s" % m["name"]) if m else "", cust["street"], cust["city"], fmt_day(req["desired"]))
+    if job.get("qty", 1) > 1:
+        body += "Scope: %d units.\n" % qty
+    body += "\nKind regards,\n%s\n%s | %s" % (cust["contact"], cust["email"], cust["phone"])
+    mail(g, comp, "%s <%s>" % (cust["name"], cust["email"]), "Quote request %s: %s" % (rid, job["name"]), body, ref=rid)
+    return req
+
+
+def _pick_job(comp, ctype, g, fields):
+    demand = world.reg_effect(g, "demand")
+    banned = world.reg_effect(g, "ban")
+    jobs, weights = [], []
+    for jid, job in data.JOBS.items():
+        if job["field"] not in fields or jid in banned:
+            continue
+        w = job["w_cons"] if ctype == "consumer" else job["w_biz"]
+        w *= demand.get(job["field"], 1.0)
+        if w > 0:
+            jobs.append(jid)
+            weights.append(w)
+    return random.choices(jobs, weights)[0] if jobs else None
+
+
+def generate_requests(g, comp, day):
+    if not comp["fields"]:
+        return
+    demand = world.reg_effect(g, "demand")
+    lam = 0.0
+    for f in comp["fields"]:
+        lam += 0.7 * demand.get(f, 1.0) / (1 + 0.15 * (len(comp["fields"]) - 1))
+    lam *= 0.5 + comp["reputation"] / 100.0
+    if comp["advert_until"] >= day:
+        lam *= 1.6
+    for _ in range(poisson(lam)):
+        existing = list(comp["customers"].values())
+        if existing and random.random() < 0.35:
+            cust = random.choice(existing)
+        else:
+            cust = random_customer(g, comp)
+        jid = _pick_job(comp, cust["type"], g, comp["fields"])
+        if jid:
+            new_request(g, comp, cust["id"], jid)
+    # requests for branches this company cannot do yet: refer to sister companies
+    if random.random() < 0.08:
+        other = [f for f in data.FIELDS if f not in comp["fields"]]
+        if other:
+            f = random.choice(other)
+            sister = next((s for s in g.group(comp) if f in s["fields"] and s["id"] != comp["id"]), None)
+            if sister:
+                cust = random_customer(g, sister)
+                jid = _pick_job(sister, cust["type"], g, [f])
+                if jid:
+                    new_request(g, sister, cust["id"], jid, source="referral from %s" % comp["name"])
+                    g.company_event(comp, "A customer asked for %s work; referred to sister company %s." % (
+                        data.FIELDS[f]["name"], sister["name"]))
+            else:
+                g.company_event(comp, c("Missed opportunity:", "dim") + " a customer asked for %s work, which you do not offer (see 'fields')." % data.FIELDS[f]["name"])
+
+
+# ================================================================== quotes
+def customer_budget(g, comp, req):
+    job = data.JOBS[req["job"]]
+    fair = world.fair_price(g, req["job"], req["model"], req["qty"])
+    tol = world.reg_effect(g, "tolerance").get(job["field"], 1.0)
+    return fair * req["budget"] * (0.88 + comp["reputation"] / 400.0) * tol
+
+
+def evaluate_quote(g, comp, q, day):
+    req = comp["requests"][q["request"]]
+    cust = comp["customers"][req["customer"]]
+    budget = customer_budget(g, comp, req)
+    price = q["price"]
+    ratio = price / budget
+    late = q["start"] - req["desired"]
+    if late > 10:
+        ratio += 0.012 * (late - 10)
+    if q.get("followed_up"):
+        ratio -= 0.03
+    if req["model"] and q["model"] != req["model"]:
+        wished = g.s["world"]["products"].get(req["model"])
+        if wished and wished["status"] == "active":
+            ratio += 0.05      # customer wanted something else
+        else:
+            ratio -= 0.03      # you advised a newer system, appreciated
+    who = "%s <%s>" % (cust["name"], cust["email"])
+    if random.random() < 0.05 and ratio > 0.8:
+        q["status"] = "refused"
+        req["status"] = "lost"
+        mail(g, comp, who, "Re: quote %s" % q["id"], "Thank you for your quote. We have decided to go with another company.\n\n%s" % cust["contact"], ref=q["id"])
+        return "refused (went with a competitor)"
+    if ratio <= 1.0:
+        q["status"] = "accepted"
+        req["status"] = "won"
+        wo = create_workorder(g, comp, cust["id"], req["job"], q["model"], req["qty"], q["price"], q["start"], q["id"])
+        mail(g, comp, who, "Re: quote %s - accepted" % q["id"],
+             "Great, we accept your quote of %s. We look forward to the installation, planned around %s.\n"
+             "Please let us know the exact date.\n\n%s" % (money(price), fmt_day(q["start"]), cust["contact"]), ref=wo["id"])
+        return "accepted -> work order %s" % wo["id"]
+    if ratio <= 1.22 and q["rounds"] < 3:
+        counter = round(min(price * 0.97, budget * random.uniform(0.9, 1.0)), -1)
+        q["status"] = "countered"
+        q["counter"] = counter
+        mail(g, comp, who, "Re: quote %s - counter offer" % q["id"],
+             "Thank you for the quote. %s is above our budget. Could you do it for %s?\n"
+             "(Reply with: quote accept %s / quote counter %s <price> / quote withdraw %s)\n\n%s" % (
+                 money(price), money(counter), q["id"], q["id"], q["id"], cust["contact"]), ref=q["id"])
+        return "counter offer %s" % money(counter)
+    q["status"] = "refused"
+    req["status"] = "lost"
+    mail(g, comp, who, "Re: quote %s - declined" % q["id"],
+         "Thank you, but %s is too expensive for us. We will not proceed.\n\n%s" % (money(price), cust["contact"]), ref=q["id"])
+    return "refused (too expensive or too late)"
+
+
+# ================================================================== work
+def wo_blockers(g, comp, wo, day, used_emps=(), used_veh=(), tool_use=None, apply=False):
+    """Check whether a work order can be worked on today. Returns (blockers, crew, vehicle)."""
+    job = data.JOBS[wo["job"]]
+    tool_use = tool_use if tool_use is not None else {}
+    blockers = []
+    if world.job_banned(g, wo["job"]):
+        blockers.append("job type is banned by regulation")
+    if job["field"] not in comp["fields"]:
+        blockers.append("company has no %s license" % data.FIELDS[job["field"]]["name"])
+    if not wo["materials_ready"] and (job["system"] or job["materials"]):
+        blockers.append("materials not delivered" if wo["po"] else "materials not ordered")
+    avail = {e["id"] for e in available_employees(comp, day)}
+    crew = [comp["employees"][e] for e in wo["crew"] if e in avail and e not in used_emps
+            and comp["employees"][e]["role"] != "office"]
+    veh = comp["vehicles"].get(wo["vehicle"]) if wo["vehicle"] else None
+    if not veh or veh["status"] != "active":
+        blockers.append("no vehicle assigned" if not veh else "vehicle not delivered yet")
+        veh = None
+    elif veh["id"] in used_veh:
+        blockers.append("vehicle is in use on another job")
+        veh = None
+    if veh:
+        spec = data.VEHICLES[veh["type"]]
+        if spec["cargo"] < job["cargo"]:
+            blockers.append("%s too small for this job (needs cargo class %d)" % (spec["name"], job["cargo"]))
+        cust = comp["customers"].get(wo["customer"])
+        if cust and world.lez_active(g) and cust["city"] in data.LEZ_CITIES and not spec["electric"]:
+            blockers.append("%s is a zero-emission zone: needs an electric vehicle" % cust["city"])
+        crew = sorted(crew, key=lambda e: -productivity(e))[:spec["seats"]]
+    if not crew:
+        blockers.append("no crew available")
+    elif not any(e["role"] == "technician" for e in crew):
+        blockers.append("crew needs a technician (apprentices cannot work alone)")
+    if crew and len(crew) < job["crew"]:
+        blockers.append("needs at least %d crew" % job["crew"])
+    certs, tools = world.job_requirements(g, wo["job"])
+    have = set()
+    for e in crew:
+        have |= set(e["certs"])
+    for ct in certs:
+        if crew and ct not in have:
+            blockers.append("crew lacks '%s'" % data.COURSES[ct]["name"])
+    for t in tools:
+        if comp["tools"].get(t, 0) - tool_use.get(t, 0) < 1:
+            blockers.append("tool missing or in use: %s" % data.TOOLS[t]["name"])
+    return blockers, crew, veh
+
+
+def process_work(g, comp, day):
+    active = [wo for wo in comp["workorders"].values()
+              if wo["status"] in ("scheduled", "in_progress") and wo["scheduled"] is not None and wo["scheduled"] <= day]
+    active.sort(key=lambda w: (w["scheduled"], int(w["id"][2:])))
+    used_emps, used_veh, tool_use = set(), set(), {}
+    for wo in active:
+        job = data.JOBS[wo["job"]]
+        blockers, crew, veh = wo_blockers(g, comp, wo, day, used_emps, used_veh, tool_use)
+        if blockers:
+            wo["delay_days"] += 1
+            g.company_event(comp, c("BLOCKED", "red") + " %s (%s): %s" % (wo["id"], job["name"], "; ".join(blockers)))
+            if wo["delay_days"] in (5, 15):
+                cust = comp["customers"].get(wo["customer"])
+                if cust:
+                    mail(g, comp, cust["name"], "Where is my installation? (%s)" % wo["id"],
+                         "We expected you on %s, but nobody showed up. Please contact us as soon as possible.\n\n%s" % (
+                             fmt_day(wo["scheduled"]), cust["contact"]), ref=wo["id"])
+                comp["reputation"] = max(0, comp["reputation"] - 1)
+            if wo["delay_days"] >= 25:
+                cancel_workorder(g, comp, wo, "The customer cancelled after %d days of delays." % wo["delay_days"])
+            continue
+        _, tools = world.job_requirements(g, wo["job"])
+        for t in tools:
+            tool_use[t] = tool_use.get(t, 0) + 1
+        used_veh.add(veh["id"])
+        for e in crew:
+            used_emps.add(e["id"])
+        first = wo["status"] == "scheduled"
+        if first:
+            wo["status"] = "in_progress"
+            wo["started"] = day
+            if not wo["informed"] and random.random() < 0.35:
+                wo["informed"] = True
+                wo["delay_days"] += 1
+                g.company_event(comp, c("LOST DAY", "yellow") + " %s: the customer was not home - nobody told them you were coming (use 'notify')." % wo["id"])
+                continue
+        hours = estimate_daily_hours(g, comp, wo, crew)
+        if first and not wo["briefed"]:
+            hours *= 0.5
+            wo["briefed"] = True
+            g.company_event(comp, c("SLOW START", "yellow") + " %s: the crew was not briefed and lost half a day figuring out the job (use 'brief')." % wo["id"])
+        wo["hours_done"] += hours
+        for e in crew:
+            e["xp"] += 1
+            if e["xp"] >= 45 * e["skill"] and e["skill"] < 5:
+                e["xp"] = 0
+                e["skill"] += 1
+                g.company_event(comp, c("SKILL UP", "green") + " %s reached skill level %d through experience." % (e["name"], e["skill"]))
+        if wo["hours_done"] >= wo["hours_total"]:
+            complete_workorder(g, comp, wo, crew, day)
+        else:
+            g.company_event(comp, "%s: worked %.1f h, %d%% done." % (wo["id"], hours, 100 * wo["hours_done"] / wo["hours_total"]))
+
+
+def complete_workorder(g, comp, wo, crew, day):
+    wo["status"] = "completed"
+    wo["completed"] = day
+    skill = sum(e["skill"] for e in crew) / float(len(crew))
+    sat = 58 + skill * 6 + (6 if wo["informed"] else 0) - wo["delay_days"] * 3
+    if day > wo["promised"] + 10:
+        sat -= min(20, (day - wo["promised"] - 10) // 2)
+    sat = max(0, min(100, int(sat + random.randint(-6, 6))))
+    wo["satisfaction"] = sat
+    comp["reputation"] = max(0, min(100, comp["reputation"] + (sat - 62) / 8.0))
+    cust = comp["customers"].get(wo["customer"])
+    if cust:
+        cust["jobs_done"] += 1
+        cust["satisfaction"] = sat
+        mail(g, comp, cust["name"], "Job finished (%s)" % wo["id"],
+             "The %s is finished. Satisfaction: %d/100.%s Please send the invoice.\n\n%s" % (
+                 data.JOBS[wo["job"]]["name"], sat, " Great work!" if sat >= 80 else "", cust["contact"]), ref=wo["id"])
+    g.company_event(comp, c("COMPLETED", "green", "b") + " %s %s - satisfaction %d/100. Send the invoice with 'invoice %s'." % (
+        wo["id"], data.JOBS[wo["job"]]["name"], sat, wo["id"]))
+    if wo.get("subcontract_from"):
+        parent = g.s["companies"].get(wo["subcontract_from"])
+        if parent:
+            g.company_event(parent, "Sister company %s completed subcontracted job %s." % (comp["name"], wo["id"]))
+
+
+def cancel_workorder(g, comp, wo, reason):
+    wo["status"] = "cancelled"
+    comp["reputation"] = max(0, comp["reputation"] - 5)
+    g.company_event(comp, c("CANCELLED", "red", "b") + " %s: %s Reputation -5." % (wo["id"], reason))
+
+
+# ================================================================== daily tick
+def company_day(g, comp, day):
+    wd = is_workday(day)
+    # staff: new hires start, training finishes
+    for e in list(comp["employees"].values()):
+        if e["status"] == "pending" and day >= e["start_day"]:
+            e["status"] = "active"
+            g.company_event(comp, c("NEW HIRE", "green") + " %s (%s) started today." % (e["name"], e["role"]))
+        t = e.get("training")
+        if t and day >= t["end"]:
+            course = t["course"]
+            e["training"] = None
+            e["morale"] = min(100, e["morale"] + 10)
+            if course == "skill":
+                e["skill"] = min(5, e["skill"] + 1)
+            elif course == "office":
+                e["skill"] = min(5, e["skill"] + 1)
+                e["role"] = "office" if e["role"] != "technician" else e["role"]
+            elif course not in e["certs"]:
+                e["certs"].append(course)
+            g.company_event(comp, c("TRAINING DONE", "green") + " %s completed '%s'." % (e["name"], data.COURSES[course]["name"]))
+        elif t and day == t["start"]:
+            g.company_event(comp, "%s started training '%s' (until %s)." % (e["name"], data.COURSES[t["course"]]["name"], fmt_day(t["end"])))
+    # licences
+    for f, ready in list(comp["licenses"].items()):
+        if day >= ready:
+            del comp["licenses"][f]
+            if f not in comp["fields"]:
+                comp["fields"].append(f)
+            g.company_event(comp, c("LICENSE GRANTED", "green", "b") + " You may now do %s work." % data.FIELDS[f]["name"])
+    # deliveries
+    for po in comp["pos"].values():
+        if po["status"] == "ordered" and day >= po["arrival"]:
+            po["status"] = "delivered"
+            if po["kind"] == "tool":
+                comp["tools"][po["item"]] = comp["tools"].get(po["item"], 0) + po["qty"]
+                g.company_event(comp, "DELIVERED %s x%d (%s)." % (data.TOOLS[po["item"]]["name"], po["qty"], po["id"]))
+            elif po["kind"] == "vehicle":
+                v = comp["vehicles"].get(po["vehicle"])
+                if v:
+                    v["status"] = "active"
+                g.company_event(comp, "DELIVERED new %s %s (%s)." % (data.VEHICLES[po["item"]]["name"], po["vehicle"], po["id"]))
+            elif po["kind"] == "product":
+                wo = comp["workorders"].get(po.get("wo"))
+                if wo and wo["status"] not in ("cancelled",):
+                    wo["materials_ready"] = True
+                    g.company_event(comp, "DELIVERED materials for %s (%s)." % (wo["id"], po["id"]))
+                else:
+                    if po["item"]:
+                        comp["inventory"][po["item"]] = comp["inventory"].get(po["item"], 0) + po["qty"]
+                    g.company_event(comp, "DELIVERED %s x%d to stock (%s)." % (po["name"], po["qty"], po["id"]))
+    # rentals
+    for vid, v in list(comp["vehicles"].items()):
+        if v.get("rental_until") is not None:
+            ledger(g, comp, -data.VEHICLES[v["type"]]["rent"], "Rental %s" % vid)
+            if day >= v["rental_until"]:
+                del comp["vehicles"][vid]
+                g.company_event(comp, "Rental vehicle %s was returned." % vid)
+                for wo in comp["workorders"].values():
+                    if wo["vehicle"] == vid:
+                        wo["vehicle"] = None
+    # the work itself
+    if wd:
+        process_work(g, comp, day)
+    # quote responses
+    for q in comp["quotes"].values():
+        if q["status"] == "pending" and day >= q["respond"]:
+            res = evaluate_quote(g, comp, q, day)
+            g.company_event(comp, "QUOTE %s %s." % (q["id"], res))
+    # candidate responses
+    for cand in list(comp["candidates"].values()):
+        off = cand.get("offer")
+        if off and day >= off["respond"]:
+            _candidate_answer(g, comp, cand, day)
+    # NPC business offers
+    for of in g.s["world"]["offers"].values():
+        if of["status"] == "pending" and of["kind"] == "npc" and of["buyer"] == comp["id"] and day >= of["respond"]:
+            g.npc_answer(of)
+    # new requests and expiry
+    if wd:
+        generate_requests(g, comp, day)
+        comp["prospects_today"] = 0
+    for r in comp["requests"].values():
+        if r["status"] == "open" and day > r["expires"]:
+            r["status"] = "expired"
+            g.company_event(comp, c("EXPIRED", "dim") + " Request %s: the customer found someone else (no quote in time)." % r["id"])
+    # customers pay their invoices
+    for inv in comp["invoices"].values():
+        if inv["status"] == "sent" and day >= inv["pay_day"]:
+            inv["status"] = "paid"
+            did = g.new_id("D")
+            comp["deposits"][did] = {"id": did, "invoice": inv["id"], "amount": inv["amount"], "day": day}
+            g.company_event(comp, c("PAYMENT RECEIVED", "green") + " %s for %s. Book it with 'process'." % (money(inv["amount"]), inv["id"]))
+        elif inv["status"] == "sent" and day == inv["due"] + 1:
+            g.company_event(comp, c("OVERDUE", "yellow") + " Invoice %s is past due. Send a reminder: 'remind %s'." % (inv["id"], inv["id"]))
+    office = has_office(comp, day)
+    if office and comp["deposits"]:
+        total = sum(d["amount"] for d in comp["deposits"].values())
+        for d in comp["deposits"].values():
+            ledger(g, comp, d["amount"], "Payment %s" % d["invoice"])
+        comp["deposits"] = {}
+        g.company_event(comp, "Office staff booked %s of received payments." % money(total))
+    # supplier bills
+    for b in comp["bills"].values():
+        if b["status"] != "unpaid":
+            continue
+        if office and day >= b["due"] - 2 and comp["cash"] >= b["amount"]:
+            b["status"] = "paid"
+            ledger(g, comp, -b["amount"], "Bill %s %s" % (b["id"], b["supplier"]))
+            g.company_event(comp, "Office staff paid bill %s (%s)." % (b["id"], money(b["amount"])))
+        elif day > b["due"] and (day - b["due"]) % 7 == 0:
+            fee = round(b["amount"] * 0.015, 2)
+            b["amount"] = round(b["amount"] + fee, 2)
+            g.company_event(comp, c("LATE FEE", "red") + " Bill %s is overdue: %s late fee added.%s" % (
+                b["id"], money(fee), " Suppliers have put you on CREDIT HOLD." if day > b["due"] + 30 else ""))
+    # monthly costs on the first of the month
+    if date_of(day).day == 1:
+        mc = monthly_costs(g, comp)
+        for k, v in mc.items():
+            if v:
+                ledger(g, comp, -v, "Monthly %s" % k)
+        g.company_event(comp, "Monthly costs paid: %s (wages %s, vehicles %s, rent %s, interest %s)." % (
+            money(sum(mc.values())), money(mc["wages"]), money(mc["vehicles"]), money(mc["rent"]), money(mc["interest"])))
+        if comp["cash"] < 0:
+            interest = -comp["cash"] * 0.02
+            ledger(g, comp, -interest, "Overdraft interest")
+            g.company_event(comp, c("OVERDRAWN", "red", "b") + " Your account is negative; overdraft interest %s." % money(interest))
+    # morale and job market once a week
+    if date_of(day).weekday() == 0:
+        for e in list(comp["employees"].values()):
+            if e["status"] != "active":
+                continue
+            market = data.WAGES[e["role"]] * (0.9 + 0.08 * e["skill"]) * wage_mult(g)
+            e["morale"] += 2 if e["wage"] >= market * 0.97 else -2
+            if day - e.get("last_contact", -99) > 30:
+                e["morale"] -= 1
+            e["morale"] = max(0, min(100, e["morale"]))
+            if e["morale"] < 40:
+                g.company_event(comp, c("UNHAPPY", "yellow") + " %s has low morale (%d). Call them, raise their wage (market %s) or offer training." % (
+                    e["name"], e["morale"], money(market)))
+            if e["morale"] < 25 and random.random() < 0.25:
+                del comp["employees"][e["id"]]
+                for wo in comp["workorders"].values():
+                    if e["id"] in wo["crew"]:
+                        wo["crew"].remove(e["id"])
+                mail(g, comp, e["name"], "Resignation", "I am leaving the company. Low morale - I never hear from management and the pay is poor.")
+                g.company_event(comp, c("RESIGNED", "red", "b") + " %s quit because of low morale." % e["name"])
+        refresh_candidates(g, comp)
+
+
+def _candidate_answer(g, comp, cand, day):
+    off = cand["offer"]
+    ask = cand["wage"]
+    cand["offer"] = None
+    if off["wage"] >= ask or (off["wage"] >= ask * 0.92 and random.random() < 0.5):
+        e = dict(cand)
+        e.pop("offer", None)
+        e["wage"] = off["wage"]
+        e["status"] = "pending"
+        e["start_day"] = add_workdays(day, cand.get("notice", 10))
+        e["email"] = email_for(e["name"], domain_for(comp["name"]))
+        e["last_contact"] = day
+        comp["employees"][e["id"]] = e
+        del comp["candidates"][cand["id"]]
+        mail(g, comp, cand["name"], "Job offer accepted", "I accept your offer of %s per month. After my notice period I can start on %s." % (
+            money(off["wage"]), fmt_day(e["start_day"])))
+        g.company_event(comp, c("HIRED", "green") + " %s accepted (%s/month) and starts %s." % (cand["name"], money(off["wage"]), fmt_day(e["start_day"])))
+    elif off["wage"] >= ask * 0.8:
+        counter = int(ask * random.uniform(0.97, 1.03) / 10) * 10
+        cand["wage"] = counter
+        mail(g, comp, cand["name"], "Re: job offer", "Thank you for the offer, but I am looking for %s per month. (hire %s %d)" % (money(counter), cand["id"], counter))
+        g.company_event(comp, "CANDIDATE %s wants %s per month instead." % (cand["name"], money(counter)))
+    else:
+        del comp["candidates"][cand["id"]]
+        mail(g, comp, cand["name"], "Re: job offer", "Sorry, your offer is far below what I expect. I have accepted another job.")
+        g.company_event(comp, "CANDIDATE %s refused the offer and is no longer available." % cand["name"])

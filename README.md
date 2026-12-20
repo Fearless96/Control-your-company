@@ -1,0 +1,66 @@
+# Control your Company
+
+A text based management game for 1–4 players. You run a technical installation
+company: you answer quote requests, haggle with customers, plan installations,
+order equipment with real delivery times, hire and train staff, and grow into
+new technical branches. Later you buy other businesses, start sister companies,
+or take over your friends' companies.
+
+## Download & install
+
+Get the latest `ControlYourCompany-x.y.z.zip` from the
+[Releases page](https://github.com/Fearless96/control-your-company/releases), extract it, then:
+
+| System | Install | Uninstall |
+|---|---|---|
+| Windows | double-click `Install-Windows.bat` (installs Python automatically if needed) | Start menu → *Uninstall Control your Company*, Windows Settings → Apps, or `Uninstall-Windows.bat` |
+| macOS / Linux | `sh install.sh` | `sh uninstall.sh` |
+
+Saved games are kept outside the program folder and are only deleted if you say so when uninstalling.
+
+## What's in the game
+
+- **Requests & quotes**: customers (consumers and businesses) e-mail quote requests. Make an `estimate`, send a `quote`; customers accept, haggle (counter offers) or refuse. You can `refuse` requests too.
+- **Work orders & planning**: accepted quotes become work orders. `order` the materials, `assign` a crew, pick a `vehicle`, `schedule` the date, `notify` the customer and `brief` the crew. Check the `plan` and the `calendar`.
+- **Real lead times**: products take 2–42 working days to arrive, vehicles 3–14 weeks, courses start on Mondays, new hires have a notice period, and suppliers are sometimes late.
+- **Contacts**: an inbox and outbox, e-mail templates, phone calls to customers and workers, cold calling (`prospect`), `advertise`, and your own customer records with addresses and contact details (`customer add`).
+- **Purchasing**: tools, equipment, vehicles (buy or rent) and products for stock.
+- **Staff**: a job market, wage negotiations, training and certificates, promotions and morale.
+- **Money**: invoices, received payments to process, supplier bills, late fees, credit hold and bank loans.
+- **Technical branches**: Electrical → Solar → Energy storage, EV charging; Plumbing → HVAC → Heat pumps; Networking → Security → Smart buildings.
+- **A changing world**: regulations come into force and get reverted again (gas boiler ban, subsidies, F-gas rules, low-emission zones…). New product generations come out and older ones are discontinued.
+- **Grow**: buy businesses that are for sale, `found` sister companies that refer customers to each other, `subcontract` work and move cash and staff between them. Bid on public `tenders`.
+
+Type `guide` in the game for a walkthrough and `help` for every command.
+
+## Multiplayer (up to 4 players)
+
+One player chooses **Host multiplayer game**, friends choose **Join multiplayer game**, much like a co-op lobby.
+
+- On the same network the game is found automatically.
+- Over the internet, forward TCP port 47474 on the host's router, or use a virtual LAN such as Tailscale, ZeroTier or Radmin VPN, and join with the host's IP address.
+- A day ends when every player has typed `end`. The host can `/force` the day, `/kick` players and `/save`.
+- Global news (regulations, new and discontinued systems, tenders, acquisitions) and the `leaderboard` are visible to everyone. Everything inside your own company stays private.
+- To buy a friend's company, make an `offer`. While the offer is open you may `inspect` their books. They can `accept`, `counter` or `decline`.
+
+## Automatic updates
+
+Each time the game starts it compares its version with `game/VERSION` on the `main` branch of this repository. If a newer version exists, it downloads it and restarts. You can turn this off under Settings.
+
+To release a new version:
+
+1. Change the game.
+2. Raise the number in `game/VERSION`.
+3. Push to `main`.
+
+GitHub Actions then runs the tests on Windows, macOS and Linux and publishes a new release with the installer zip. Every installed copy updates itself the next time it starts.
+
+## Development
+
+```bash
+python3 game/main.py --no-update     # play from the source tree
+python3 -m unittest discover -s tests -v
+python3 tools/build_zip.py            # builds dist/ControlYourCompany-<version>.zip
+```
+
+Pure Python 3.7+, no dependencies.
