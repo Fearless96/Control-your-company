@@ -1,0 +1,657 @@
+/* Control your Company - the pages. Lists, detail pages, the planning board and the
+   calculation editor work like their FieldPlan counterparts. */
+'use strict';
+const ACTIVE_WO = ['planning', 'scheduled', 'in_progress'];
+const q = (s) => (/\s|"/.test(s) ? `"${String(s).replace(/"/g, "'")}"` : s);   // quote an argument with spaces
+
+// ================================================================ DASHBOARD
+route(/^\/$/, () => {
+  const c = co();
+  const wos = vals(c.workorders);
+  const cnt = (st) => wos.filter((w) => w.status === st).length;
+  const reqOpen = vals(c.requests).filter((r) => r.status === 'open').length;
+  const unread = c.inbox.filter((m) => !m.read).length;
+  const pc = page(`Dashboard <span class="muted small" style="font-weight:400">${esc(c.name)} · HQ ${esc(c.hq)}</span>`,
+    `<button class="btn" data-run="prospect">☎ Cold call</button><button class="btn" onclick="location.hash='#/console'">›_ Command line</button>`);
+  const kpi = (v, l, href, cls = '', sub = '') => `<div class="kpi ${cls}" onclick="location.hash='${href}'"><div class="v">${v}</div><div class="l">${l}</div>${sub ? `<div class="s">${sub}</div>` : ''}</div>`;
+  const today = workdays(S.day, 1)[0];
+  const todayWos = wos.filter((w) => w.scheduled != null && w.status !== 'cancelled' && w.scheduled <= today && (w._end || w.scheduled) >= today && ACTIVE_WO.includes(w.status));
+  const feed = NOTES.slice(-14).reverse().map((n) => `<div class="item"><div class="when">${n.day != null ? esc(fmtDay(n.day, true)) : ''}</div><pre class="gt">${gt(n.text)}</pre></div>`).join('');
+  const news = S.world.news.slice(-6).reverse().map((n) => `<div class="item news"><div class="when">${esc(fmtDay(n.day, true))}</div>${gt(n.text)}</div>`).join('');
+  pc.innerHTML = `<div class="grid4" style="margin-bottom:14px">
+      ${kpi(money(c.cash), 'Cash', '#/finance', c.cash < 0 ? 'bad' : '', `Overdraft limit ${money(c.bank.overdraft)}`)}
+      ${kpi(money(c.bank.debt), 'Loans', '#/bank', '', `Rating ${esc(c.bank.rating)} · base rate ${S.world.base_rate.toFixed(2)}%`)}
+      ${kpi(Math.round(c.reputation), 'Reputation', '#/customers', c.reputation < 30 ? 'bad' : c.reputation > 70 ? 'good' : '', meter(c.reputation))}
+      ${kpi(money(c._valuation), 'Company value', '#/players', '', `${Object.keys(c.employees).length} staff · ${Object.keys(c.vehicles).length} vehicles`)}
+    </div>
+    <div class="grid4" style="margin-bottom:14px">
+      ${kpi(reqOpen, 'Open requests', '#/requests', reqOpen ? '' : '', 'waiting for a quote')}
+      ${kpi(vals(c.quotes).filter((x) => ['pending', 'countered', 'late', 'requoted'].includes(x.status)).length, 'Quotes out', '#/quotes')}
+      ${kpi(`${cnt('planning')} / ${cnt('scheduled')} / ${cnt('in_progress')}`, 'Plan / scheduled / busy', '#/wo')}
+      ${kpi(unread, 'Unread mail', '#/mail', unread > 10 ? 'bad' : '')}
+    </div>
+    <div class="grid2">
+      <div>
+        <div class="panel"><div class="panel-head"><h2>Needs your attention</h2></div>
+          ${c._alerts.length ? `<ul class="alerts">${c._alerts.map((a) => `<li>${gt(a)}</li>`).join('')}</ul>` : '<div class="alert-ok">✓ Nothing urgent. Find work: requests, cold calls, tenders.</div>'}</div>
+        <div class="panel"><div class="panel-head"><h2>Today on site</h2><div class="actions"><a href="#/planning">Planning board →</a></div></div>
+          ${todayWos.length ? table(['WO', 'Customer', 'Job', 'Crew', 'Progress'], todayWos.map((w) => tr([w.id, esc(cust(w.customer).name), esc(jobName(w.job)), esc(w.crew.map((e) => emp(e).name.split(' ')[0]).join(', ') || '-'), `<div class="progress"><i style="width:${(100 * w.hours_done / w.hours_total) || 0}%"></i></div>`], '#/wo/' + w.id))) : '<div class="empty">No work planned for today.</div>'}</div>
+        <div class="panel"><div class="panel-head"><h2>Kaldoria news</h2><div class="actions"><a href="#/news">All news →</a></div></div><div class="feed">${news || '<div class="empty">No news yet.</div>'}</div></div>
+      </div>
+      <div class="panel"><div class="panel-head"><h2>Reports</h2><div class="actions"><span class="small muted">What happened each day</span></div></div><div class="feed" style="max-height:900px">${feed || '<div class="empty">Reports appear here after you end a day.</div>'}</div></div>
+    </div>`;
+});
+
+// ================================================================ MAIL
+route(/^\/mail(?:\/(.+))?$/, (id) => {
+  const c = co();
+  const box = PREF.get('mailbox', 'inbox');
+  const list = box === 'inbox' ? c.inbox.slice().reverse() : c.outbox.slice().reverse();
+  const sel = id ? list.find((m) => m.id === id) : null;
+  const pc = page('Mail', `<button class="btn" data-run="read all">Mark all read</button>`);
+  pc.innerHTML = `<div class="tabs"><a class="${box === 'inbox' ? 'active' : ''}" data-box="inbox">Inbox <span class="count">${c.inbox.filter((m) => !m.read).length}</span></a><a class="${box === 'outbox' ? 'active' : ''}" data-box="outbox">Sent</a></div>
+    <div class="grid2" style="grid-template-columns: 420px 1fr"><div class="panel flush" style="max-height:calc(100vh - 210px);overflow:auto">
+      ${list.length ? list.map((m) => `<a class="conv ${sel && sel.id === m.id ? 'active' : ''}" href="#/mail/${m.id}" style="display:block;padding:9px 12px;border-bottom:1px solid var(--line-soft);color:var(--text)">
+        <div class="flex"><b class="grow ell" style="${m.read === false ? '' : 'font-weight:400'}">${esc(m.from || m.to)}</b><span class="small muted">${esc(fmtDay(m.day))}</span></div>
+        <div class="ell small ${m.read === false ? '' : 'muted'}">${m.read === false ? '● ' : ''}${gt(m.subject)}</div></a>`).join('') : '<div class="empty">No mail.</div>'}</div>
+      <div class="panel">${sel ? `<h2>${gt(sel.subject)}</h2><div class="small muted" style="margin-bottom:10px">${box === 'inbox' ? 'From' : 'To'} ${esc(sel.from || sel.to)} · ${esc(fmtDay(sel.day, true))}${sel.ref ? ' · about ' + esc(sel.ref) : ''}</div><pre class="gt" style="font-family:inherit;font-size:14px">${gt(sel.body)}</pre>${mailActions(sel)}` : '<div class="empty">Select a message.</div>'}</div></div>`;
+  $$('[data-box]', pc).forEach((a) => { a.onclick = () => { PREF.set('mailbox', a.dataset.box); location.hash = '#/mail'; render(); }; });
+  if (sel && box === 'inbox' && sel.read === false) run('read ' + sel.id, { show: 'none' });
+});
+function mailActions(m) {
+  const ref = m.ref || '';
+  const out = [];
+  if (/^Q\d/.test(ref)) out.push(`<a class="btn" href="#/quotes">Open quotes</a>`);
+  if (/^WO\d/.test(ref)) out.push(`<a class="btn" href="#/wo/${ref}">Open ${ref}</a>`);
+  if (/^R\d/.test(ref)) out.push(`<a class="btn" href="#/requests">Open requests</a>`);
+  const m2 = (m.body || '').match(/\b(CA\d+|RFQ\d+|MC\d+|SC\d+|LN\d+|OF\d+)\b/);
+  if (m2 && m2[1].startsWith('CA')) out.push(`<a class="btn" href="#/calcs/${m2[1]}">Open ${m2[1]}</a>`);
+  if (m2 && m2[1].startsWith('RFQ')) out.push(`<a class="btn" href="#/wo">Open work orders</a>`);
+  return out.length ? `<div class="flex" style="margin-top:14px">${out.join('')}</div>` : '';
+}
+
+// ================================================================ REQUESTS
+route(/^\/requests$/, () => {
+  const c = co();
+  const all = PREF.get('req-all', false);
+  const list = sortBy(vals(c.requests).filter((r) => all || r.status === 'open'), (r) => r.expires);
+  const pc = page('Requests', `<button class="btn" id="addReq">＋ Register request</button><button class="btn" data-run="prospect">☎ Cold call</button><button class="btn" id="advBtn">📣 Advertise</button>`);
+  pc.innerHTML = `<div class="tabs"><a class="${all ? '' : 'active'}" data-all="0">Open <span class="count">${vals(c.requests).filter((r) => r.status === 'open').length}</span></a><a class="${all ? 'active' : ''}" data-all="1">All</a></div>
+    <div class="panel flush">${table(['Request', 'Customer', 'City', 'Job', 'Wished system', 'Wants start', 'Quote before', 'Market price', 'Status', ''], list.map((r) => {
+      const cu = cust(r.customer); const m = prod(r.model);
+      const late = r.status === 'open' && r.expires <= S.day + 1;
+      return tr([`<b>${r.id}</b>`, esc(cu.name), esc(cu.city), esc(jobName(r.job)) + (r._banned ? ' <span class="badge cancelled">banned</span>' : ''), m ? esc(m.name) : '<span class="muted">-</span>',
+        esc(fmtDay(r.desired)), late ? `<b class="t-red">${esc(fmtDay(r.expires))}</b>` : esc(fmtDay(r.expires)), { r: r._fair ? money(r._fair) : '-' }, badge(r.status),
+        (r.lead ? badge('competitive') : '') + (r.rfq ? badge('rfq', 'RFQ') : '') + (r.status === 'open' ? ` <button class="btn sm primary" data-req="${r.id}">Handle</button>` : '')]);
+    }), { empty: 'No open requests. Try a cold call, advertising or calling your customers.' })}</div>`;
+  $$('[data-all]', pc).forEach((a) => { a.onclick = () => { PREF.set('req-all', a.dataset.all === '1'); render(); }; });
+  $$('[data-req]', pc).forEach((b) => { b.onclick = () => requestDialog(b.dataset.req); });
+  $$('tbody tr', pc).forEach((row, i) => { row.classList.add('click'); row.onclick = (e) => { if (!e.target.closest('button')) requestDialog(list[i].id); }; });
+  $('#addReq').onclick = addRequestDialog;
+  $('#advBtn').onclick = async () => { const v = await form('Advertising campaign', [{ name: 'amt', label: 'Budget (€150 per day)', type: 'number', value: 1500, min: 300 }], 'Start campaign'); if (v) run('advertise ' + v.amt); };
+});
+
+async function requestDialog(rid) {
+  const c = co(); const r = c.requests[rid]; if (!r) return;
+  const cu = cust(r.customer);
+  const est = await api.post('cmd', { lines: ['estimate ' + rid], state: false });
+  const fair = r._fair || 1000;
+  const existing = vals(c.calcs).find((x) => x.request === rid && x.status === 'draft');
+  const m = modal({ title: `Request ${rid} - ${jobName(r.job)}`, wide: true, body: `
+    <div class="grid2"><div>
+      <div class="kv"><div>Customer</div><div><a href="#/customers/${cu.id}">${esc(cu.name)}</a> (${esc(cu.type)})</div><div>Address</div><div>${esc(cu.street)}, ${esc(cu.city)}</div>
+      <div>Contact</div><div>${esc(cu.contact)} · ${esc(cu.phone)}</div><div>Wants start</div><div>${esc(fmtDay(r.desired, true))}</div><div>Quote before</div><div><b>${esc(fmtDay(r.expires, true))}</b></div></div>
+      ${r.lead ? `<p class="small">${badge('competitive')} The customer also asked other companies. The lowest good offer wins.</p>` : ''}
+      ${r.rfq ? `<p class="small">${badge('rfq', 'RFQ')} Another company asks you to quote as their subcontractor.</p>` : ''}
+      <div class="section-title">Quick quote</div>
+      <div class="form-grid"><label class="f"><span>Price excl. VAT (market ≈ ${money(fair)})</span><input id="qPrice" type="number" value="${Math.round(fair / 10) * 10}"></label>
+      <label class="f"><span>Start date</span><input id="qStart" type="date" value="${isoDay(Math.max(r.desired, workdays(S.day + 1, 6)[5]))}"></label>
+      <label class="f"><span>Price valid until</span><input id="qValid" type="date" value="${isoDay(workdays(S.day + 1, 15)[14])}"></label></div>
+    </div><div><div class="section-title" style="margin-top:0">Estimate</div><pre class="gt" style="max-height:380px;overflow:auto">${gt(est.out)}</pre></div></div>`,
+    buttons: [{ label: 'Refuse request', cls: 'danger', onClick: async (close) => { const v = await form('Refuse ' + rid, [{ name: 'why', label: 'Reason (sent to the customer)', value: 'we cannot take on this job at the moment', wide: true }], 'Refuse'); if (v) { close(); run(`refuse ${rid} ${v.why}`); } } },
+      { label: existing ? `Open calculation ${existing.id}` : 'Make a calculation', onClick: async (close) => { close(); if (existing) { location.hash = '#/calcs/' + existing.id; return; } const res = await run('calc new ' + rid, { show: 'none' }); const mm = res && res.out.match(/Calculation (CA\d+)/); if (mm) location.hash = '#/calcs/' + mm[1]; else if (res) toast(plain(res.out), 'error'); } },
+      { label: 'Send quote', cls: 'primary', onClick: (close, bg) => { close(); run(`quote ${rid} ${$('#qPrice', bg).value} start=${$('#qStart', bg).value} valid=${$('#qValid', bg).value}`); } }] });
+  return m;
+}
+async function addRequestDialog() {
+  const c = co();
+  const jobs = Object.entries(ST.jobs).filter(([, j]) => !j.maint && c.fields.includes(j.field));
+  const v = await form('Register a request', [{ name: 'cu', label: 'Customer', type: 'select', options: vals(c.customers).map((x) => [x.id, `${x.name} (${x.city})`]) },
+    { name: 'job', label: 'Job', type: 'select', options: jobs.map(([k, j]) => [k, j.name]) }], 'Register', 'For example after a customer called you.');
+  if (v) run(`request add ${v.cu} ${v.job}`);
+}
+
+// ================================================================ CALCULATIONS
+route(/^\/calcs$/, () => {
+  const c = co();
+  const all = PREF.get('calc-all', false);
+  const list = sortBy(vals(c.calcs).filter((x) => all || ['draft', 'pending', 'countered', 'late', 'requoted', 'missed'].includes(x._status)), (x) => -idNum(x.id));
+  const pc = page('Calculations', `<button class="btn primary" id="newCalc">＋ New calculation</button>`);
+  pc.innerHTML = `<p class="muted small" style="margin-top:-6px">A calculation is the costing behind a quote. <b>Send by</b> is when the customer wants your quote; <b>valid until</b> is how long your price holds.</p>
+    <div class="tabs"><a class="${all ? '' : 'active'}" data-all="0">Open</a><a class="${all ? 'active' : ''}" data-all="1">All</a></div>
+    <div class="panel flush">${table(['Calc', 'Request', 'Customer', 'Job', 'Cost', 'Price', 'Margin', 'Send by', 'Valid until', 'Status'], list.map((x) => {
+      const r = c.requests[x.request] || {}; const cu = cust(r.customer);
+      const due = x._status === 'draft' && x.due <= S.day + 2 ? `<b class="t-red">${esc(fmtDay(x.due))}</b>` : esc(fmtDay(x.due));
+      return tr([`<b>${x.id}</b>`, esc(x.request), esc(cu.name), esc(jobName(r.job)), { r: money(x._cost) }, { r: `<b>${money(x._price)}</b>` },
+        { r: `<span class="${x._margin < 5 ? 't-red' : x._margin < 15 ? 't-yellow' : 't-green'}">${x._margin.toFixed(0)}%</span>` }, due, esc(fmtDay(x.valid_until)), badge(x._status)], '#/calcs/' + x.id);
+    }), { empty: 'No calculations. Open a request and choose "Make a calculation".' })}</div>`;
+  $$('[data-all]', pc).forEach((a) => { a.onclick = () => { PREF.set('calc-all', a.dataset.all === '1'); render(); }; });
+  $('#newCalc').onclick = async () => {
+    const open = vals(c.requests).filter((r) => r.status === 'open');
+    if (!open.length) return toast('There are no open requests.', 'error');
+    const v = await form('New calculation', [{ name: 'r', label: 'Request', type: 'select', options: open.map((r) => [r.id, `${r.id} - ${jobName(r.job)} for ${cust(r.customer).name}`]) }], 'Create');
+    if (!v) return;
+    const res = await run('calc new ' + v.r, { show: 'none' });
+    const mm = res && res.out.match(/Calculation (CA\d+)/); if (mm) location.hash = '#/calcs/' + mm[1]; else if (res) toast(plain(res.out), 'error');
+  };
+});
+
+route(/^\/calcs\/(CA\d+)$/, (id) => {
+  const c = co(); const x = c.calcs[id];
+  if (!x) { page('Calculation not found'); return; }
+  const r = c.requests[x.request] || {}; const cu = cust(r.customer); const job = ST.jobs[r.job] || {};
+  const draft = x.status === 'draft';
+  const qq = x.quote ? c.quotes[x.quote] : null;
+  const pc = page(`Calculation ${id} ${badge(x._status)}`, draft ? `<button class="btn danger" data-run="calc delete ${id}" data-confirm="Delete this calculation?">Delete</button><button class="btn" data-run="calc rebuild ${id}" title="Recreate the standard lines">↻ Rebuild lines</button><button class="btn primary" data-run="calc send ${id}">✉ Send quote</button>` : '',
+    `<a href="#/calcs">Calculations</a> › ${id}`);
+  const cell = (i, key, v, editable) => (editable ? `<input class="num" type="number" step="${key === 'qty' ? '0.25' : '0.01'}" value="${v}" data-line="${i + 1}" data-key="${key}">` : (key === 'qty' ? v : money2(v)));
+  const fairPrice = r._fair;
+  pc.innerHTML = `${qq && qq.status === 'late' ? `<div class="hold-banner"><b>${esc(cu.name)} answered after your price expired and still wants ${money(qq.price)}.</b> Answer before ${esc(fmtDay(qq.late_deadline, true))}, or they give up.
+      <div class="flex" style="margin-top:8px"><button class="btn ok" data-run="calc honour ${id}">Honour the price</button><button class="btn" id="requote">Send a new price…</button><button class="btn danger" data-run="calc decline ${id}">Decline</button></div></div>` : ''}
+    <div class="grid2" style="grid-template-columns: 2fr 1fr">
+      <div>
+        <div class="panel"><div class="panel-head"><h2>${esc(job.name || r.job)} for ${esc(cu.name)}</h2><div class="actions">${r.lead ? badge('competitive') : ''}${r.rfq ? badge('rfq', 'RFQ') : ''}</div></div>
+          <div class="kv wide"><div>Request</div><div>${esc(x.request)} · ${badge(r.status || '-')}</div><div>Site</div><div>${esc(cu.street)}, ${esc(cu.city)} ${cu.building ? `<span class="chip">${esc(cu.building)}${cu.floor ? ', floor ' + cu.floor : ''}</span>` : ''}${cu.centre ? '<span class="chip">city centre</span>' : ''}</div>
+          ${x.quote ? `<div>Quote</div><div>${esc(x.quote)} · ${badge(qq ? qq.status : '-')}</div>` : ''}${x.wo ? `<div>Work order</div><div><a href="#/wo/${x.wo}">${x.wo}</a></div>` : ''}</div></div>
+        <div class="panel"><div class="panel-head"><h2>Lines</h2></div>
+          <table class="lines-edit"><thead><tr><th>#</th><th>Kind</th><th>Description</th><th class="num">Qty</th><th>Unit</th><th class="num">Cost / unit</th><th class="num">Price / unit</th><th class="num">Price</th><th></th></tr></thead><tbody>
+          ${x.lines.map((l, i) => `<tr><td>${i + 1}</td><td><span class="chip">${esc(l.kind)}</span></td><td>${esc(l.desc)}</td>
+            <td class="num">${cell(i, 'qty', l.qty, draft)}</td><td>${esc(l.unit)}</td>
+            <td class="num">${cell(i, 'cost', l.cost, draft && !['labour', 'product'].includes(l.kind))}</td><td class="num">${cell(i, 'price', l.price, draft)}</td>
+            <td class="num"><b>${money2(l.qty * l.price)}</b></td><td>${draft && !['labour', 'product'].includes(l.kind) ? `<button class="btn sm icon danger" data-run="calc line ${id} del ${i + 1}" title="Remove line">✕</button>` : ''}</td></tr>`).join('')}
+          </tbody></table>
+          ${draft ? `<div class="flex wrap" style="margin-top:10px"><input id="nlDesc" placeholder="Extra line, e.g. Crane hire" style="max-width:260px"><input id="nlQty" type="number" value="1" step="0.25" style="width:80px"><input id="nlCost" type="number" placeholder="cost / unit" style="width:120px"><input id="nlPrice" type="number" placeholder="price (optional)" style="width:130px"><button class="btn" id="nlAdd">＋ Add line</button></div>` : ''}
+        </div>
+      </div>
+      <div>
+        <div class="panel"><div class="panel-head"><h2>Totals</h2></div>
+          <div class="totals" style="width:auto"><div><span>Total cost</span><span>${money2(x._cost)}</span></div><div><span>Market price</span><span class="muted">${fairPrice ? money(fairPrice) : '-'}</span></div>
+          <div class="g"><span>Quote price</span><span>${money(x._price)}</span></div><div><span>Margin</span><b class="${x._margin < 5 ? 't-red' : x._margin < 15 ? 't-yellow' : 't-green'}">${x._margin.toFixed(1)}%</b></div></div></div>
+        <div class="panel"><div class="panel-head"><h2>Pricing & dates</h2></div>
+          <label class="f"><span>Labour rate per hour</span><input type="number" data-set="rate" value="${x.labour_rate}" ${draft ? '' : 'disabled'}></label>
+          <label class="f"><span>Markup on products & materials (%)</span><input type="number" data-set="markup" value="${x.markup}" ${draft ? '' : 'disabled'}></label>
+          <label class="f"><span>Discount (%)</span><input type="number" data-set="discount" value="${x.discount}" ${draft ? '' : 'disabled'}></label>
+          <label class="f"><span>Fixed price (empty = calculated)</span><input type="number" data-set="price" value="${x.fixed_price || ''}" placeholder="auto" ${draft ? '' : 'disabled'}></label>
+          ${job.system ? `<label class="f"><span>System</span><select data-set="model" ${draft ? '' : 'disabled'}>${vals(S.world.products).filter((m) => m.category === job.system && m.status !== 'discontinued').map((m) => `<option value="${m.id}" ${m.id === x.model ? 'selected' : ''}>${esc(m.name)} - ${money(m._price)} (${m.lead} days${m.status === 'eol' ? ', end of life' : ''})</option>`).join('')}</select></label>` : ''}
+          <label class="f"><span>Send by (the customer's deadline)</span><input type="date" value="${isoDay(x.due)}" disabled></label>
+          <label class="f"><span>Start date</span><input type="date" data-set="start" value="${isoDay(x.start)}" ${draft ? '' : 'disabled'}></label>
+          <label class="f"><span>Price valid until</span><input type="date" data-set="valid" value="${isoDay(x.valid_until)}" ${draft ? '' : 'disabled'}></label></div>
+        ${draft ? `<div class="panel"><div class="panel-head"><h2>Checklist</h2></div><ul class="checklist">${(x._probs || []).map((p) => `<li class="no">${esc(p)}</li>`).join('') || '<li>Ready to send</li>'}</ul></div>` : ''}
+      </div></div>`;
+  $$('[data-line]', pc).forEach((inp) => { inp.onchange = () => run(`calc line ${id} set ${inp.dataset.line} ${inp.dataset.key} ${inp.value || 0}`, { show: 'errors' }); });
+  $$('[data-set]', pc).forEach((inp) => { inp.onchange = () => run(`calc ${inp.dataset.set} ${id} ${inp.value === '' ? 'off' : inp.value}`, { show: 'errors' }); });
+  if ($('#nlAdd')) $('#nlAdd').onclick = () => { const d = $('#nlDesc').value.trim(); const cost = $('#nlCost').value; if (!d || !cost) return toast('Fill in a description and a cost', 'error'); run(`calc line ${id} add ${q(d)} ${$('#nlQty').value || 1} ${cost} ${$('#nlPrice').value}`.trim(), { show: 'errors' }); };
+  if ($('#requote')) $('#requote').onclick = async () => { const v = await form('New price', [{ name: 'p', label: 'New price excl. VAT', type: 'number', value: Math.round(qq.price * 1.08) }], 'Send'); if (v) run(`calc requote ${id} ${v.p}`); };
+});
+
+// ================================================================ QUOTES
+route(/^\/quotes$/, () => {
+  const c = co();
+  const all = PREF.get('q-all', false);
+  const list = sortBy(vals(c.quotes).filter((x) => all || ['pending', 'countered', 'late', 'requoted'].includes(x.status)), (x) => -idNum(x.id));
+  const pc = page('Quotes');
+  pc.innerHTML = `<div class="tabs"><a class="${all ? '' : 'active'}" data-all="0">Waiting</a><a class="${all ? 'active' : ''}" data-all="1">All</a></div>
+    <div class="panel flush">${table(['Quote', 'Request', 'Customer', 'Job', 'Price', 'Start', 'Valid until', 'Status', ''], list.map((x) => {
+      const r = c.requests[x.request] || {}; const cu = cust(r.customer);
+      let act = '';
+      if (x.status === 'countered') act = `<button class="btn sm ok" data-run="quote accept ${x.id}">Accept ${money(x.counter)}</button> <button class="btn sm" data-counter="${x.id}">Counter</button> <button class="btn sm danger" data-run="quote withdraw ${x.id}">Withdraw</button>`;
+      if (x.status === 'late') act = `<button class="btn sm ok" data-run="quote honour ${x.id}">Honour</button> <button class="btn sm" data-requote="${x.id}">New price</button> <button class="btn sm danger" data-run="calc decline ${x.id}">Decline</button>`;
+      if (x.status === 'pending') act = `<button class="btn sm danger" data-run="quote withdraw ${x.id}" data-confirm="Withdraw quote ${x.id}?">Withdraw</button>`;
+      return tr([`<b>${x.id}</b>`, esc(x.request), esc(cu.name), esc(jobName(r.job)), { r: money(x.price) }, esc(fmtDay(x.start)), x.valid_until != null ? esc(fmtDay(x.valid_until)) : '-',
+        badge(x.status, x.status === 'countered' ? 'counter offer ' + money(x.counter) : x.status === 'late' ? 'late answer - reply by ' + fmtDay(x.late_deadline) : null) + (r.lead ? ' ' + badge('competitive') : ''), act], x.calc ? '#/calcs/' + x.calc : null);
+    }), { empty: 'No quotes waiting for an answer.' })}</div>`;
+  $$('[data-all]', pc).forEach((a) => { a.onclick = () => { PREF.set('q-all', a.dataset.all === '1'); render(); }; });
+  $$('[data-counter]', pc).forEach((b) => { b.onclick = async () => { const v = await form('Counter offer', [{ name: 'p', label: 'Your price', type: 'number', value: Math.round((c.quotes[b.dataset.counter].price + c.quotes[b.dataset.counter].counter) / 2) }], 'Send'); if (v) run(`quote counter ${b.dataset.counter} ${v.p}`); }; });
+  $$('[data-requote]', pc).forEach((b) => { b.onclick = async () => { const v = await form('New price', [{ name: 'p', label: 'New price', type: 'number', value: Math.round(c.quotes[b.dataset.requote].price * 1.08) }], 'Send'); if (v) run(`calc requote ${b.dataset.requote} ${v.p}`); }; });
+});
+
+// ================================================================ CUSTOMERS
+route(/^\/customers$/, () => {
+  const c = co();
+  const qs = PREF.get('cu-q', '');
+  const list = sortBy(vals(c.customers), (x) => x.name).filter((x) => !qs || (x.name + x.city + x.street + x.contact).toLowerCase().includes(qs.toLowerCase()));
+  const pc = page('Customers', `<button class="btn primary" id="addCu">＋ New customer</button>`);
+  pc.innerHTML = `<div class="toolbar"><input id="cuQ" placeholder="Search name, city, street…" value="${esc(qs)}" style="max-width:320px"></div>
+    <div class="panel flush">${table(['ID', 'Name', 'Type', 'Address', 'City', 'Building', 'Contact', 'Phone', 'Jobs', 'Satisfaction'], list.map((x) => tr([x.id, `<b>${esc(x.name)}</b>${x.company ? ' ' + badge('rfq', 'company') : ''}`, esc(x.type), esc(x.street), esc(x.city), esc(x.building || '-') + (x.floor ? ` · fl. ${x.floor}` : ''), esc(x.contact), esc(x.phone), x.jobs_done, x.satisfaction != null ? Math.round(x.satisfaction) : '-'], '#/customers/' + x.id)))}</div>`;
+  $('#cuQ').oninput = (e) => { PREF.set('cu-q', e.target.value); clearTimeout(window._cq); window._cq = setTimeout(() => { render(); const i = $('#cuQ'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }, 250); };
+  $('#addCu').onclick = async () => {
+    const v = await form('New customer', [{ name: 'name', label: 'Name', wide: true }, { name: 'type', label: 'Type', type: 'select', options: [['consumer', 'Consumer'], ['business', 'Business']] },
+      { name: 'city', label: 'City', type: 'select', value: c.hq, options: Object.keys(ST.cities).sort().map((x) => [x, x]) }, { name: 'street', label: 'Street & number (empty = pick one)' },
+      { name: 'building', label: 'Building', type: 'select', options: [['', '(automatic)'], ['house', 'House'], ['apartment', 'Apartment'], ['office', 'Office'], ['industrial', 'Industrial unit']] }, { name: 'floor', label: 'Floor', type: 'number', value: 0 },
+      { name: 'contact', label: 'Contact person' }, { name: 'email', label: 'E-mail' }, { name: 'phone', label: 'Phone' }], 'Create');
+    if (!v || !v.name) return;
+    const parts = [`customer add name=${q(v.name)} type=${v.type} city=${q(v.city)}`];
+    for (const k of ['street', 'building', 'contact', 'email', 'phone']) if (v[k]) parts.push(`${k}=${q(v[k])}`);
+    if (+v.floor) parts.push('floor=' + (+v.floor));
+    run(parts.join(' '));
+  };
+});
+route(/^\/customers\/(CU\d+)$/, (id) => {
+  const c = co(); const x = c.customers[id];
+  if (!x) { page('Customer not found'); return; }
+  const pc = page(esc(x.name), `<button class="btn" data-run="call ${id}" data-show="modal">☎ Call</button><button class="btn" data-run="email ${id} promo">✉ Send offer</button><button class="btn" id="mcOffer">✍ Maintenance contract</button><button class="btn" id="cuReq">＋ Request</button>`, `<a href="#/customers">Customers</a> › ${id}`);
+  const reqs = vals(c.requests).filter((r) => r.customer === id);
+  const wos = vals(c.workorders).filter((w) => w.customer === id);
+  const inv = vals(c.invoices).filter((i) => i.customer === id);
+  pc.innerHTML = `<div class="grid2"><div class="panel"><div class="kv wide">
+      <div>Type</div><div>${esc(x.type)}${x.company ? ' · company of another player' : ''}</div><div>Contact</div><div>${esc(x.contact)}</div><div>E-mail</div><div>${esc(x.email)}</div><div>Phone</div><div>${esc(x.phone)}</div>
+      <div>Address</div><div>${esc(x.street)}<br>${esc(x.city)} · ${c._distances[x.city]} km from HQ</div><div>Building</div><div>${esc(x.building || '-')}${x.floor ? ', floor ' + x.floor : ''}</div>
+      <div>District</div><div>${esc(x.district || '-')}${x.centre ? ' (city centre: parking takes time)' : ''}</div><div>Jobs done</div><div>${x.jobs_done}</div><div>Satisfaction</div><div>${x.satisfaction != null ? meter(x.satisfaction) : '-'}</div><div>Notes</div><div>${esc(x.notes || '-')}</div></div>
+      <div class="flex" style="margin-top:12px"><button class="btn sm" id="cuNotes">Edit notes</button><a class="btn sm" href="#/map/${encodeURIComponent(x.city)}">Show on map</a></div></div>
+    <div class="map-box">${miniCityMap(x)}</div></div>
+    <div class="panel"><h2>Requests</h2>${table(['Request', 'Job', 'Created', 'Status'], reqs.map((r) => tr([r.id, esc(jobName(r.job)), esc(fmtDay(r.created)), badge(r.status)])), { empty: 'No requests.' })}</div>
+    <div class="panel"><h2>Work orders</h2>${table(['WO', 'Job', 'Price', 'Status'], wos.map((w) => tr([w.id, esc(jobName(w.job)), { r: money(w.price) }, badge(w.status)], '#/wo/' + w.id)), { empty: 'No work orders.' })}</div>
+    <div class="panel"><h2>Invoices</h2>${table(['Invoice', 'Amount', 'Due', 'Status'], inv.map((i) => tr([i.id, { r: money(i.amount) }, esc(fmtDay(i.due)), badge(i.status)])), { empty: 'No invoices.' })}</div>`;
+  $('#cuNotes').onclick = async () => { const v = await form('Notes', [{ name: 'n', label: 'Notes', value: x.notes || '', wide: true }], 'Save'); if (v) run(`customer edit ${id} notes=${q(v.n || '-')}`); };
+  $('#cuReq').onclick = async () => { const jobs = Object.entries(ST.jobs).filter(([, j]) => !j.maint && c.fields.includes(j.field)); const v = await form('Register a request', [{ name: 'job', label: 'Job', type: 'select', options: jobs.map(([k, j]) => [k, j.name]) }], 'Register'); if (v) run(`request add ${id} ${v.job}`); };
+  $('#mcOffer').onclick = () => maintenanceDialog(id);
+  const pin = $('.pin', pc); if (pin) pin.style.cursor = 'default';
+});
+async function maintenanceDialog(cuId) {
+  const c = co();
+  const v = await form('Offer a maintenance contract', [{ name: 'cu', label: 'Customer', type: 'select', value: cuId, options: vals(c.customers).map((x) => [x.id, x.name]) },
+    { name: 'field', label: 'Field', type: 'select', options: c.fields.map((f) => [f, fieldName(f)]) }, { name: 'fee', label: 'Fee per month (excl. VAT)', type: 'number', value: 45 },
+    { name: 'visits', label: 'Visits per year', type: 'number', value: 1, min: 1 }], 'Send offer', 'A monthly fee for regular maintenance visits. Either side can end it with one month notice.');
+  if (v) run(`contract offer ${v.cu} ${v.field} ${v.fee} visits=${v.visits}`);
+}
+
+// ================================================================ WORK ORDERS
+route(/^\/wo$/, () => {
+  const c = co();
+  const tab = PREF.get('wo-tab', 'active');
+  const filt = { active: (w) => ACTIVE_WO.includes(w.status) || w.status === 'subcontracted', invoice: (w) => w.status === 'completed', all: () => true };
+  const list = sortBy(vals(c.workorders).filter(filt[tab]), (w) => (w.scheduled ?? 1e9) * 1000 + idNum(w.id));
+  const n = (f) => vals(c.workorders).filter(f).length;
+  const pc = page('Work orders', `<a class="btn" href="#/planning">▤ Planning board</a>`);
+  pc.innerHTML = `<div class="tabs"><a data-tab="active" class="${tab === 'active' ? 'active' : ''}">Active <span class="count">${n(filt.active)}</span></a><a data-tab="invoice" class="${tab === 'invoice' ? 'active' : ''}">To invoice <span class="count">${n(filt.invoice)}</span></a><a data-tab="all" class="${tab === 'all' ? 'active' : ''}">All</a></div>
+    <div class="panel flush">${table(['WO', 'Customer', 'City', 'Job', 'Price', 'Status', 'Date', 'Crew', 'Vehicle', 'Materials', 'Progress', 'Problems'], list.map((w) => {
+      const cu = cust(w.customer);
+      const v = w.vehicle && c.vehicles[w.vehicle];
+      return tr([`<b>${w.id}</b>`, esc(cu.name), esc(cu.city), esc(jobName(w.job)), { r: money(w.price) }, badge(w.status), w.scheduled != null ? esc(fmtDay(w.scheduled)) : `<span class="muted">promised ${esc(fmtDay(w.promised))}</span>`,
+        esc(w.crew.map((e) => emp(e).name.split(' ')[0]).join(', ') || '-'), v ? esc(ST.vehicles[v.type].name) : '-', w.materials_ready ? '✓' : w.po ? 'ordered' : (ST.jobs[w.job].system || ST.jobs[w.job].materials ? '<span class="t-red">no</span>' : '-'),
+        `<div class="progress" style="width:70px"><i style="width:${(100 * w.hours_done / w.hours_total) || 0}%"></i></div>`,
+        (w._blockers || []).length ? `<span class="blocker">${esc(w._blockers[0])}${w._blockers.length > 1 ? ` (+${w._blockers.length - 1})` : ''}</span>` : (w.status === 'completed' ? `<button class="btn sm primary" data-run="invoice ${w.id}">Invoice</button>` : '')], '#/wo/' + w.id);
+    }), { empty: 'No work orders here.' })}</div>`;
+  $$('[data-tab]', pc).forEach((a) => { a.onclick = () => { PREF.set('wo-tab', a.dataset.tab); render(); }; });
+});
+
+route(/^\/wo\/(WO\d+)$/, (id) => {
+  const c = co(); const w = c.workorders[id];
+  if (!w) { page('Work order not found'); return; }
+  const cu = cust(w.customer); const job = ST.jobs[w.job]; const m = prod(w.model);
+  const open = ACTIVE_WO.includes(w.status);
+  const pc = page(`Work order ${id} ${badge(w.status)}`, [
+    open && !w.po && (job.system || job.materials) ? `<button class="btn" id="orderBtn">🛒 Order materials</button>` : '',
+    open ? `<button class="btn" data-run="notify ${id}">✉ Inform customer</button><button class="btn" data-run="brief ${id}">📋 Brief crew</button>` : '',
+    w.status === 'in_progress' ? `<button class="btn" data-run="visit ${id}" data-show="modal">👁 Visit site</button>` : '',
+    ['planning', 'scheduled'].includes(w.status) ? `<button class="btn" id="rfqBtn">⇄ Subcontract / RFQ</button><button class="btn danger" data-run="cancel ${id}" data-confirm="Cancel work order ${id}? The customer will not be happy.">Cancel</button>` : '',
+    w.status === 'completed' ? `<button class="btn primary" data-run="invoice ${id}">€ Send invoice</button>` : '',
+    `<button class="btn" data-run="plan ${id}" data-show="modal" data-title="Plan ${id}">Checklist (text)</button>`].join(''), `<a href="#/wo">Work orders</a> › ${id}`);
+  const techs = vals(c.employees).filter((e) => e.role !== 'office');
+  const days = workdays(S.day + (isWeekend(S.day) ? 0 : 1), 1)[0];
+  const rfqs = vals(c.rfqs).filter((r) => r.wo === id);
+  const blockers = w._blockers || [];
+  pc.innerHTML = `<div class="grid2">
+    <div><div class="panel"><div class="panel-head"><h2>${esc(job.name)}</h2><div class="actions"><b>${money(w.price)}</b> <span class="muted small">excl. VAT</span></div></div>
+      <div class="kv wide"><div>Customer</div><div><a href="#/customers/${cu.id}">${esc(cu.name)}</a> · ${esc(cu.contact)} · ${esc(cu.phone)}</div><div>Address</div><div>${esc(cu.street)}, ${esc(cu.city)} (${c._distances[cu.city]} km)</div>
+      <div>Site</div><div>${esc(cu.building || '-')}${cu.floor ? ', floor ' + cu.floor : ''}${cu.centre ? ', city centre' : ''}</div>
+      <div>System</div><div>${m ? `${esc(m.name)} ×${w.qty} ${m.status !== 'active' ? badge(m.status === 'eol' ? 'warning' : 'cancelled', m.status === 'eol' ? 'end of life' : 'discontinued') : ''}` : '-'}</div>
+      <div>Promised start</div><div>${esc(fmtDay(w.promised, true))}</div><div>Labour</div><div>${w.hours_done.toFixed(1)} of ${w.hours_total} h · crew of ${job.crew}+ · cargo class ${job.cargo}</div>
+      <div>Materials</div><div>${w.materials_ready ? '✓ on site' : w.po ? `ordered (${esc(w.po)}${c.pos[w.po] ? ', arrives ' + esc(fmtDay(c.pos[w.po].arrival)) : ''})` : (job.system || job.materials ? '<span class="t-red">not ordered</span>' : 'none needed')}</div>
+      <div>Customer informed</div><div>${w.informed ? '✓' : '<span class="t-yellow">not yet</span>'}</div><div>Crew briefed</div><div>${w.briefed ? '✓' : '<span class="t-yellow">not yet</span>'}</div>
+      ${w.sub ? `<div>Subcontracted to</div><div>${esc(w.sub.by)} for ${money(w.sub.price)}</div>` : ''}${w.invoice ? `<div>Invoice</div><div>${esc(w.invoice)}</div>` : ''}${w.satisfaction != null ? `<div>Satisfaction</div><div>${meter(w.satisfaction)}</div>` : ''}</div>
+      <div class="progress" style="margin-top:12px"><i style="width:${(100 * w.hours_done / w.hours_total) || 0}%"></i></div></div>
+      <div class="panel"><div class="panel-head"><h2>Checklist</h2></div><ul class="checklist">
+        ${open ? (blockers.length ? blockers.map((b) => `<li class="no">${esc(b)}</li>`).join('') : '<li>Everything is ready for work</li>') : `<li>${esc(w.status)}</li>`}
+        ${open && !w.informed ? '<li class="no">Customer not informed of the date</li>' : ''}${open && !w.briefed ? '<li class="no">Crew not briefed</li>' : ''}</ul></div>
+      ${rfqs.length ? `<div class="panel"><h2>Requests for quotation</h2>${table(['RFQ', 'Company', 'Status', 'Price', 'Start', 'Valid until', ''], rfqs.map((r) => tr([r.id, esc(r.name), badge(r.status), { r: r.price ? money(r.price) : '-' }, r.start != null ? esc(fmtDay(r.start)) : '-', r.valid_until != null ? esc(fmtDay(r.valid_until)) : '-',
+        r.status === 'quoted' ? `<button class="btn sm ok" data-run="rfq accept ${r.id}">Accept</button> <button class="btn sm" data-run="rfq decline ${r.id}">Decline</button>` : ''])))}</div>` : ''}
+    </div>
+    <div>${open ? `<div class="panel"><div class="panel-head"><h2>Planning</h2></div>
+      <div class="form-grid"><label class="f"><span>Start date</span><input type="date" id="woDate" value="${isoDay(w.scheduled != null ? w.scheduled : Math.max(w.promised, days))}"></label>
+      <label class="f"><span>Vehicle</span><select id="woVeh"><option value="">(none)</option>${vals(c.vehicles).map((v) => `<option value="${v.id}" ${v.id === w.vehicle ? 'selected' : ''}>${v.id} ${esc(ST.vehicles[v.type].name)} (cargo ${ST.vehicles[v.type].cargo}${ST.vehicles[v.type].electric ? ', electric' : ''})${v.rental_until != null ? ' - rented' : ''}</option>`).join('')}</select></label></div>
+      <div class="flex" style="margin-bottom:12px"><button class="btn primary" id="woSched">${w.scheduled != null ? 'Move to this date' : 'Schedule'}</button><span class="small muted">About ${w._days} working day(s) with this crew.</span></div>
+      <div class="section-title">Crew</div><div class="crew-pick">${techs.map((e) => {
+        const on = w.crew.includes(e.id); const other = e._busy.filter((x) => x !== id);
+        return `<label class="${on ? 'on' : ''}"><input type="checkbox" data-crew="${e.id}" ${on ? 'checked' : ''}><span><b>${esc(e.name)}</b><br><span class="small muted">${esc(e.role)} · ${stars(e.skill)}</span></span><span class="small ${other.length ? 't-yellow' : 'muted'}">${e.training ? 'training' : e.status !== 'active' ? esc(e.status) : other.length ? other.join(', ') : 'free'}</span></label>`;
+      }).join('')}</div>
+      ${m ? `<div class="section-title">System</div><div class="flex"><select id="woModel">${vals(S.world.products).filter((p) => p.category === m.category && p.status !== 'discontinued').map((p) => `<option value="${p.id}" ${p.id === w.model ? 'selected' : ''}>${esc(p.name)} - ${money(p._price)}</option>`).join('')}</select><button class="btn" id="woModelBtn">Change</button></div>` : ''}
+      </div>` : ''}
+      <div class="map-box">${miniCityMap(cu)}</div></div></div>`;
+  $$('[data-crew]', pc).forEach((cb) => { cb.onchange = () => run(cb.checked ? `assign ${id} ${cb.dataset.crew}` : `unassign ${id} ${cb.dataset.crew}`); });
+  if ($('#woSched')) $('#woSched').onclick = () => { const lines = []; const v = $('#woVeh').value; if (v && v !== w.vehicle) lines.push(`vehicle ${id} ${v}`); lines.push(`schedule ${id} ${$('#woDate').value}`); run(lines); };
+  if ($('#woVeh')) $('#woVeh').onchange = (e) => { if (e.target.value) run(`vehicle ${id} ${e.target.value}`); };
+  if ($('#woModelBtn')) $('#woModelBtn').onclick = () => run(`model ${id} ${$('#woModel').value}`);
+  if ($('#orderBtn')) $('#orderBtn').onclick = async () => { const v = await form('Order materials for ' + id, [{ name: 'sup', label: 'Supplier', type: 'select', options: Object.entries(ST.suppliers).filter(([, s]) => s.sells === 'products').map(([k, s]) => [k, s.name]) }], 'Order', 'The standard wholesaler, a fast but pricey one, or a cheap but slow one. Discount contracts lower the price.'); if (v) run(`order ${id} supplier=${v.sup}`); };
+  if ($('#rfqBtn')) $('#rfqBtn').onclick = () => rfqDialog(id);
+});
+async function rfqDialog(woId) {
+  const c = co(); const w = c.workorders[woId]; const f = ST.jobs[w.job].field;
+  const subs = vals(S.world.contractors).filter((s) => s.fields.includes(f));
+  const others = S.companies.filter((x) => !x.mine && x.fields.includes(f));
+  const sisters = S.companies.filter((x) => x.mine && x.id !== c.id && x.fields.includes(f));
+  const m = modal({ title: 'Ask for a quote for ' + woId, wide: true, body: `<p class="muted">Ask contractors or other companies what they would charge to do this job for you. When you accept, they do the work and send you their invoice; your customer still pays you.</p>
+    <h3>Contractors (${esc(fieldName(f))})</h3>${table(['', 'Name', 'City', 'Quality', 'On time', ''], subs.map((s) => tr([s.id, esc(s.name), esc(s.city), stars(s.quality), Math.round(s.reliability * 100) + '%', `<button class="btn sm primary" data-ask="${s.id}">Ask for quote</button>`])), { empty: 'No contractor does this kind of work.' })}
+    ${others.length ? `<h3 style="margin-top:14px">Other players' companies</h3>${table(['', 'Name', 'Owner', 'City', ''], others.map((x) => tr([x.id, esc(x.name), esc(x.owner_name), esc(x.hq), `<button class="btn sm primary" data-ask="${x.id}">Ask for quote</button>`])))}` : ''}
+    ${sisters.length ? `<h3 style="margin-top:14px">Your own companies</h3>${table(['', 'Name', ''], sisters.map((x) => tr([x.id, esc(x.name), `<button class="btn sm" data-sub="${x.id}">Hand over</button>`])))}` : ''}`, buttons: [{ label: 'Close' }] });
+  $$('[data-ask]', m.el).forEach((b) => { b.onclick = () => { m.close(); run(`rfq ${woId} ${b.dataset.ask}`); }; });
+  $$('[data-sub]', m.el).forEach((b) => { b.onclick = () => { m.close(); run(`subcontract ${woId} ${b.dataset.sub}`); }; });
+}
+
+// ================================================================ PLANNING BOARD
+route(/^\/planning$/, () => {
+  const c = co();
+  const start = PREF.get('plan-offset', 0);
+  const days = workdays(S.day + start, 10);
+  const techs = vals(c.employees).filter((e) => e.role !== 'office');
+  const wos = vals(c.workorders).filter((w) => ACTIVE_WO.includes(w.status));
+  const pool = wos.filter((w) => w.scheduled == null);
+  const pc = page('Planning board', `<button class="btn" id="plPrev">‹</button><button class="btn" id="plToday">Today</button><button class="btn" id="plNext">›</button>`);
+  const covers = (w, d) => w.scheduled != null && d >= w.scheduled && d <= (w._end ?? w.scheduled) && !isWeekend(d);
+  const appt = (w) => `<div class="appt s-${w.status} ${(w._blockers || []).length ? 'blocked' : ''}" draggable="true" data-wo="${w.id}" title="${esc(jobName(w.job))} - ${esc(cust(w.customer).name)}${(w._blockers || []).length ? '\n! ' + esc(w._blockers.join('\n! ')) : ''}"><span class="tm">${w.id}</span> ${esc(cust(w.customer).city)}<br>${esc(jobName(w.job))}</div>`;
+  pc.innerHTML = `<p class="small muted" style="margin-top:-6px">Drag a work order from the list onto an employee and a day to assign and schedule it. Drag a planned job to another day to move it. Click a job to open it.</p>
+  <div class="plan-wrap"><div class="plan-pool"><div class="ph">To plan (${pool.length})</div>
+    ${pool.length ? sortBy(pool, (w) => w.promised).map((w) => `<div class="pool-card s-planning" draggable="true" data-wo="${w.id}"><div class="t">${w.id} · ${esc(jobName(w.job))}</div><div>${esc(cust(w.customer).name)}, ${esc(cust(w.customer).city)}</div><div class="muted">promised ${esc(fmtDay(w.promised))} · ${w.hours_total} h · crew ${ST.jobs[w.job].crew}</div>${(w._blockers || []).filter((b) => !/not scheduled|no crew|vehicle/i.test(b)).slice(0, 1).map((b) => `<div class="blocker">${esc(b)}</div>`).join('')}</div>`).join('') : '<div class="empty">Everything is planned.</div>'}</div>
+    <div class="board"><table><thead><tr><th style="width:150px">Employee</th>${days.map((d) => `<th class="${d === S.day ? 'today' : ''}">${WD[dayDate(d).getUTCDay()]} ${dayDate(d).getUTCDate()}<small>${MON[dayDate(d).getUTCMonth()]}</small></th>`).join('')}</tr></thead><tbody>
+    ${techs.map((e) => `<tr><td class="mech">${esc(e.name)}<span class="small">${esc(e.role)} · ${stars(e.skill)}</span></td>${days.map((d) => {
+      const train = e.training && d >= e.training.start && d <= e.training.end;
+      const away = e.status !== 'active' || (e.leaving != null && d >= e.leaving);
+      return `<td class="cell ${d === S.day ? 'today' : ''}" data-emp="${e.id}" data-day="${d}">${train ? `<div class="appt absence">training</div>` : away ? `<div class="appt absence">${esc(e.status === 'active' ? 'left' : e.status)}</div>` : ''}${wos.filter((w) => w.crew.includes(e.id) && covers(w, d)).map(appt).join('')}</td>`;
+    }).join('')}</tr>`).join('')}
+    <tr><td class="mech">Not assigned<span class="small">scheduled without crew</span></td>${days.map((d) => `<td class="cell" data-day="${d}">${wos.filter((w) => !w.crew.length && covers(w, d)).map(appt).join('')}</td>`).join('')}</tr>
+    </tbody></table></div></div>
+    <div class="panel" style="margin-top:14px"><h2>Vehicles</h2>${table(['Vehicle', 'Type', 'Cargo', 'Electric', 'Jobs'], vals(c.vehicles).map((v) => tr([v.id, esc(ST.vehicles[v.type].name), ST.vehicles[v.type].cargo, ST.vehicles[v.type].electric ? 'yes' : 'no', esc(wos.filter((w) => w.vehicle === v.id).map((w) => w.id + (w.scheduled != null ? ' ' + fmtDay(w.scheduled) : '')).join(', ') || '-')])))}</div>`;
+  $('#plPrev').onclick = () => { PREF.set('plan-offset', Math.max(0, start - 7)); render(); };
+  $('#plNext').onclick = () => { PREF.set('plan-offset', start + 7); render(); };
+  $('#plToday').onclick = () => { PREF.set('plan-offset', 0); render(); };
+  $$('[draggable][data-wo]', pc).forEach((el) => {
+    el.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', el.dataset.wo); e.dataTransfer.effectAllowed = 'move'; });
+    el.addEventListener('click', () => { location.hash = '#/wo/' + el.dataset.wo; });
+  });
+  $$('td.cell', pc).forEach((td) => {
+    td.addEventListener('dragover', (e) => { e.preventDefault(); td.classList.add('over'); });
+    td.addEventListener('dragleave', () => td.classList.remove('over'));
+    td.addEventListener('drop', (e) => {
+      e.preventDefault(); td.classList.remove('over');
+      const woId = e.dataTransfer.getData('text/plain'); const w = c.workorders[woId]; if (!w) return;
+      const lines = [];
+      if (td.dataset.emp && !w.crew.includes(td.dataset.emp)) lines.push(`assign ${woId} ${td.dataset.emp}`);
+      if (!w.vehicle && Object.keys(c.vehicles).length) {
+        const need = ST.jobs[w.job].cargo;
+        const v = sortBy(vals(c.vehicles).filter((x) => ST.vehicles[x.type].cargo >= need), (x) => ST.vehicles[x.type].cargo)[0] || vals(c.vehicles)[0];
+        lines.push(`vehicle ${woId} ${v.id}`);
+      }
+      lines.push(`schedule ${woId} ${isoDay(+td.dataset.day)}`);
+      run(lines);
+    });
+  });
+});
+
+// ================================================================ PURCHASING
+route(/^\/purchasing$/, () => {
+  const c = co();
+  const tab = PREF.get('shop-tab', 'products');
+  const pc = page('Purchasing');
+  let body = '';
+  const supOpts = (kind) => Object.entries(ST.suppliers).filter(([, s]) => s.sells === kind).map(([k, s]) => `<option value="${k}">${esc(s.name)}</option>`).join('');
+  if (tab === 'products') {
+    const cat = PREF.get('shop-cat', '');
+    const list = sortBy(vals(S.world.products).filter((m) => m.status !== 'discontinued' && (!cat || m.category === cat)), (m) => m.category + m.name);
+    body = `<div class="toolbar"><select id="catSel" style="max-width:260px"><option value="">All systems</option>${Object.entries(ST.categories).map(([k, v]) => `<option value="${k}" ${k === cat ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select><span class="small muted">Supplier:</span><select id="supSel" style="max-width:240px">${supOpts('products')}</select></div>
+      <div class="panel flush">${table(['Model', 'System', 'Brand', 'Price', 'Lead time', 'Status', 'In stock', ''], list.map((m) => tr([`<b>${esc(m.name)}</b> <span class="muted small">${m.id}</span>`, esc(ST.categories[m.category].name), esc(m.brand), { r: money(m._price) }, m.lead + ' days',
+        m.status === 'eol' ? badge('warning', 'end of life ' + fmtDay(m.discontinue_day)) : badge('active'), c.inventory[m.id] || 0, `<button class="btn sm" data-buy="product ${m.id}">Buy</button>`])))}</div>`;
+  } else if (tab === 'tools') {
+    body = `<div class="toolbar"><span class="small muted">Supplier:</span><select id="supSel" style="max-width:240px">${supOpts('tools')}</select></div><div class="panel flush">${table(['Tool', 'Price', 'Delivery', 'You have', ''], Object.entries(ST.tools).map(([k, t]) => tr([`<b>${esc(t.name)}</b>`, { r: money(t.price) }, t.days + ' days', c.tools[k] || 0, `<button class="btn sm" data-buy="tool ${k}">Buy</button>`])))}</div>`;
+  } else if (tab === 'vehicles') {
+    body = `<div class="panel flush">${table(['Vehicle', 'Price', 'Delivery', 'Seats', 'Cargo', 'Electric', 'Per month', 'Rent / day', ''], Object.entries(ST.vehicles).map(([k, v]) => tr([`<b>${esc(v.name)}</b>`, { r: money(v.price) }, Math.round(v.days / 7) + ' weeks', v.seats, v.cargo, v.electric ? 'yes' : 'no', { r: money(v.monthly) }, { r: money(v.rent) },
+      `<button class="btn sm" data-buy="vehicle ${k}" data-qty="1">Buy</button> <button class="btn sm" data-rent="${k}">Rent</button>`])))}</div>`;
+  } else {
+    body = `<div class="panel flush">${table(['PO', 'What', 'Qty', 'Supplier', 'Cost', 'Ordered', 'Arrives', 'For', 'Status'], sortBy(vals(c.pos), (p) => -idNum(p.id)).map((p) => tr([p.id, esc(p.name || p.item), p.qty, esc(p.supplier), { r: money(p.cost) }, esc(fmtDay(p.ordered)), esc(fmtDay(p.arrival > S.day && p.status === 'ordered' ? p.promised : p.arrival)), p.wo ? `<a href="#/wo/${p.wo}">${p.wo}</a>` : 'stock', badge(p.status)])), { empty: 'No purchases yet.' })}</div>`;
+  }
+  pc.innerHTML = `<div class="tabs">${[['products', 'Systems & products'], ['tools', 'Tools'], ['vehicles', 'Vehicles'], ['orders', 'Purchase orders']].map(([k, l]) => `<a data-tab="${k}" class="${tab === k ? 'active' : ''}">${l}</a>`).join('')}</div>${body}`;
+  $$('[data-tab]', pc).forEach((a) => { a.onclick = () => { PREF.set('shop-tab', a.dataset.tab); render(); }; });
+  if ($('#catSel')) $('#catSel').onchange = (e) => { PREF.set('shop-cat', e.target.value); render(); };
+  $$('[data-buy]', pc).forEach((b) => { b.onclick = async () => {
+    const sup = $('#supSel') ? ' supplier=' + $('#supSel').value : '';
+    if (b.dataset.qty) { run(`buy ${b.dataset.buy} 1`); return; }
+    const v = await form('Buy', [{ name: 'qty', label: 'Quantity', type: 'number', value: 1, min: 1 }], 'Order');
+    if (v) run(`buy ${b.dataset.buy} ${v.qty}${sup}`);
+  }; });
+  $$('[data-rent]', pc).forEach((b) => { b.onclick = async () => { const v = await form('Rent a vehicle', [{ name: 'd', label: 'Days', type: 'number', value: 10, min: 1 }], 'Rent'); if (v) run(`rent ${b.dataset.rent} ${v.d}`); }; });
+});
+
+// ================================================================ STAFF
+route(/^\/staff$/, () => {
+  const c = co();
+  const pc = page('Staff', `<button class="btn" data-run="vacancy">📣 Post a vacancy</button><button class="btn" id="msgAll">✉ Message all</button>`);
+  const list = sortBy(vals(c.employees), (e) => e.role + e.name);
+  pc.innerHTML = `<div class="panel flush">${table(['ID', 'Name', 'Role', 'Skill', 'Certificates', 'Wage', 'Morale', 'Output', 'Status', 'Working on'], list.map((e) => {
+      const perf = e.perf || []; const exp = perf.reduce((a, p) => a + p[1], 0), got = perf.reduce((a, p) => a + p[2], 0);
+      const out = exp ? Math.round((100 * got) / exp) : null;
+      const st = e.leaving != null ? badge('warning', 'leaves ' + fmtDay(e.leaving)) : e.training ? badge('scheduled', 'training until ' + fmtDay(e.training.end)) : badge(e.status === 'active' ? 'active' : 'pending', e.status);
+      return tr([e.id, `<b>${esc(e.name)}</b>`, esc(e.role), stars(e.skill), e.certs.map((x) => `<span class="chip">${esc((ST.courses[x] || {}).name || x)}</span>`).join('') || '<span class="muted">-</span>', { r: money(e.wage) }, meter(e.morale),
+        out == null ? '-' : `<span class="${out < 80 ? 't-red' : 't-green'}">${out}%</span>`, st, esc(e._busy.join(', ') || '-')]);
+    }))}</div>
+    <div class="panel"><div class="panel-head"><h2>Job market</h2><div class="actions"><span class="small muted">New candidates appear every Monday; a vacancy brings more.</span></div></div>
+    ${table(['', 'Name', 'Role', 'Skill', 'Certificates', 'Asks', ''], vals(c.candidates).map((e) => tr([e.id, `<b>${esc(e.name)}</b>`, esc(e.role), stars(e.skill), e.certs.map((x) => `<span class="chip">${esc((ST.courses[x] || {}).name || x)}</span>`).join('') || '-', { r: money(e.wage) }, `<button class="btn sm primary" data-hire="${e.id}">Hire…</button>`])), { empty: 'No candidates right now.' })}</div>`;
+  $$('tbody tr', pc).forEach((row, i) => { if (i < list.length) { row.classList.add('click'); row.onclick = () => staffDialog(list[i].id); } });
+  $$('[data-hire]', pc).forEach((b) => { b.onclick = async () => { const e = c.candidates[b.dataset.hire]; const v = await form('Hire ' + e.name, [{ name: 'w', label: 'Monthly wage offer', type: 'number', value: e.wage }], 'Make offer', 'Offer less and they may refuse; new staff start after their notice period.'); if (v) run(`hire ${e.id} ${v.w}`); }; });
+  $('#msgAll').onclick = async () => { const v = await form('Message to all staff', [{ name: 't', label: 'Message', type: 'textarea', value: 'Good work everyone!', wide: true }], 'Send'); if (v) run('msg staff ' + v.t); };
+});
+function staffDialog(eid) {
+  const c = co(); const e = c.employees[eid];
+  const courses = Object.entries(ST.courses).filter(([k, x]) => !e.certs.includes(k) && x.requires.every((r) => e.certs.includes(r)));
+  const m = modal({ title: e.name, wide: true, body: `<div class="grid2"><div class="kv"><div>Role</div><div>${esc(e.role)}</div><div>Skill</div><div>${stars(e.skill)} (${e.xp || 0} xp)</div><div>Wage</div><div>${money(e.wage)} / month</div><div>Morale</div><div>${meter(e.morale)}</div>
+      <div>Warnings</div><div>${e.warnings || 0}</div><div>E-mail</div><div>${esc(e.email || '-')}</div><div>Phone</div><div>${esc(e.phone)}</div><div>Last talk</div><div>${e.last_contact != null ? esc(fmtDay(e.last_contact)) : '-'}</div></div>
+      <div><div class="section-title" style="margin-top:0">Talk</div><div class="flex wrap"><button class="btn" data-a="talk ${eid} motivate">Motivate</button><button class="btn" data-a="talk ${eid} praise">Praise</button><button class="btn" data-a="talk ${eid} warn">Official warning</button><button class="btn" data-a="review ${eid}" data-m="1">Review output</button><button class="btn" data-a="call ${eid}" data-m="1">☎ Call</button></div>
+      <div class="section-title">Training</div><div class="flex"><select id="crs">${courses.map(([k, x]) => `<option value="${k}">${esc(x.name)} - ${money(x.cost)}, ${x.days} days</option>`).join('') || '<option value="">No courses available</option>'}</select><button class="btn" id="trainBtn">Book</button></div>
+      <div class="section-title">Contract</div><div class="flex wrap"><input id="newWage" type="number" value="${e.wage}" style="width:120px"><button class="btn" id="wageBtn">Change wage</button>${e.role === 'apprentice' ? `<button class="btn" data-a="promote ${eid}">Promote</button>` : ''}
+      ${e.leaving != null ? `<button class="btn" data-a="fire ${eid} cancel">Cancel dismissal</button>` : `<button class="btn danger" data-a="fire ${eid}" data-c="Dismiss ${esc(e.name)} with one month notice?">Dismiss</button>`}</div></div></div>`, buttons: [{ label: 'Close' }] });
+  $$('[data-a]', m.el).forEach((b) => { b.onclick = async () => { if (b.dataset.c && !(await confirmBox(b.dataset.c, 'Dismiss', 'danger'))) return; m.close(); run(b.dataset.a, { show: b.dataset.m ? 'modal' : 'toast' }); }; });
+  $('#trainBtn', m.el).onclick = () => { const v = $('#crs', m.el).value; if (v) { m.close(); run(`train ${eid} ${v}`); } };
+  $('#wageBtn', m.el).onclick = () => { m.close(); run(`wage ${eid} ${$('#newWage', m.el).value}`); };
+}
+
+// ================================================================ TECHNICAL FIELDS
+route(/^\/fields$/, () => {
+  const c = co();
+  const pc = page('Technical fields');
+  const kids = (f) => Object.keys(ST.fields).filter((k) => ST.fields[k].requires[0] === f);
+  const node = (f, depth) => {
+    const x = ST.fields[f]; const own = c.fields.includes(f); const can = c._unlockable.includes(f);
+    const pending = c.licenses && c.licenses[f] != null && !own;
+    return `<div class="tnode ${own ? 'owned' : can ? 'can' : 'locked'} ${depth ? 'child' : ''}" style="margin-left:${depth * 22}px"><div class="flex"><b class="grow">${esc(x.name)}</b>${own ? badge('active', 'licensed') : pending ? badge('pending', 'granted ' + fmtDay(c.licenses[f])) : can ? `<button class="btn sm orange" data-run="unlock ${f}" data-confirm="Apply for the ${esc(x.name)} license (${money(x.license)})?">Unlock ${money(x.license)}</button>` : badge('draft', 'locked')}</div>
+      <div class="small muted">Needs certificate: ${esc((ST.courses[x.cert] || {}).name || x.cert)}${x.requires.length ? ' · after ' + x.requires.map(fieldName).join(', ') : ''}</div>
+      <div class="small">${Object.values(ST.jobs).filter((j) => j.field === f && !j.maint).map((j) => `<span class="chip">${esc(j.name)}</span>`).join('')}</div></div>` + kids(f).map((k) => node(k, depth + 1)).join('');
+  };
+  pc.innerHTML = `<p class="muted small" style="margin-top:-6px">Each branch needs a license and at least one employee with the right certificate (book courses on the Staff page).</p><div class="tree">${ST.root_fields.map((f) => `<div class="branch">${node(f, 0)}</div>`).join('')}</div>`;
+});
+
+// ================================================================ VEHICLES & TOOLS
+route(/^\/assets$/, () => {
+  const c = co();
+  const pc = page('Vehicles & tools', `<a class="btn" href="#/purchasing">🛒 Buy more</a>`);
+  pc.innerHTML = `<div class="panel"><h2>Vehicles</h2>${table(['ID', 'Type', 'Seats', 'Cargo', 'Electric', 'Per month', 'Status', ''], vals(c.vehicles).map((v) => { const t = ST.vehicles[v.type]; return tr([v.id, `<b>${esc(t.name)}</b>`, t.seats, t.cargo, t.electric ? 'yes' : 'no', { r: money(t.monthly) }, v.rental_until != null ? badge('warning', 'rented until ' + fmtDay(v.rental_until)) : badge('active', 'owned'), v.rental_until == null ? `<button class="btn sm danger" data-run="sell vehicle ${v.id}" data-confirm="Sell ${esc(t.name)} ${v.id}?">Sell</button>` : '']); }), { empty: 'No vehicles.' })}</div>
+    <div class="grid2"><div class="panel"><h2>Tools</h2>${table(['Tool', 'Count', ''], Object.entries(c.tools).filter(([, n]) => n > 0).map(([k, n]) => tr([esc((ST.tools[k] || {}).name || k), n, `<button class="btn sm" data-run="sell tool ${k}" data-confirm="Sell one ${esc((ST.tools[k] || {}).name || k)}?">Sell one</button>`])))}</div>
+    <div class="panel"><h2>Stock</h2>${table(['Product', 'Count'], Object.entries(c.inventory).filter(([, n]) => n > 0).map(([k, n]) => tr([esc(prod(k) ? prod(k).name : k), n])), { empty: 'Nothing in stock.' })}</div></div>`;
+});
+
+// ================================================================ CONTRACTS & SUPPLIERS
+route(/^\/contracts$/, () => {
+  const c = co();
+  const pc = page('Contracts & suppliers', `<button class="btn primary" id="newMc">＋ Maintenance contract</button>`);
+  const mcs = sortBy(vals(c.contracts), (m) => -idNum(m.id));
+  pc.innerHTML = `<div class="panel"><h2>Maintenance contracts</h2>${table(['Contract', 'Customer', 'Field', 'Fee', 'Visits / year', 'Next visit', 'Status', ''], mcs.map((m) => tr([m.id, esc(cust(m.customer).name), esc(fieldName(m.field)), { r: money(m.fee) + '/mo' }, m.visits, m.next_visit != null ? esc(fmtDay(m.next_visit)) : '-',
+      badge(m.status, m.status === 'countered' ? 'counter ' + money(m.counter) : m.status === 'terminating' ? 'ends ' + fmtDay(m.end) : null),
+      m.status === 'countered' ? `<button class="btn sm ok" data-run="contract accept ${m.id}">Accept</button> <button class="btn sm" data-run="contract withdraw ${m.id}">Withdraw</button>` : m.status === 'active' ? `<button class="btn sm danger" data-run="contract end ${m.id}" data-confirm="End contract ${m.id}? It stops after one month notice.">End</button>` : m.status === 'offered' ? `<button class="btn sm" data-run="contract withdraw ${m.id}">Withdraw</button>` : ''])), { empty: 'No maintenance contracts. Happy customers are the best candidates.' })}</div>
+    <div class="panel"><h2>Suppliers</h2><p class="small muted">Ask for a discount contract: a lower price in exchange for a minimum monthly purchase.</p>${table(['Supplier', 'Sells', 'Contract', ''], Object.entries(ST.suppliers).map(([k, s]) => { const sc = vals(c.supplier_contracts).filter((x) => x.supplier === k).pop();
+      return tr([`<b>${esc(s.name)}</b>`, esc(s.sells), sc ? badge(sc.status, sc.status === 'active' ? `${sc.discount}% off, min ${money(sc.min_spend)}/mo` : sc.status === 'countered' ? `counter ${sc.counter}%` : null) : '-',
+        sc && sc.status === 'countered' ? `<button class="btn sm ok" data-run="supplier accept ${sc.id}">Accept</button>` : sc && sc.status === 'active' ? `<button class="btn sm danger" data-run="supplier end ${sc.id}" data-confirm="End the contract with ${esc(s.name)}?">End</button>` : `<button class="btn sm" data-sup="${k}">Ask for discount</button>`]); }))}</div>`;
+  $('#newMc').onclick = () => maintenanceDialog(Object.keys(c.customers)[0]);
+  $$('[data-sup]', pc).forEach((b) => { b.onclick = async () => { const v = await form('Discount contract', [{ name: 'd', label: 'Discount (%)', type: 'number', value: 5, step: '0.5' }], 'Ask'); if (v) run(`supplier contract ${b.dataset.sup} ${v.d}`); }; });
+});
+
+// ================================================================ FINANCE
+route(/^\/finance$/, () => {
+  const c = co();
+  const rec = vals(c.invoices).filter((i) => i.status === 'sent');
+  const bills = vals(c.bills).filter((b) => b.status === 'unpaid');
+  const mc = c._monthly;
+  const pc = page('Finance', `${Object.keys(c.deposits).length ? `<button class="btn primary" data-run="process all">Process ${Object.keys(c.deposits).length} payment(s)</button>` : ''}${bills.length ? `<button class="btn" data-run="pay all">Pay all bills</button>` : ''}`);
+  pc.innerHTML = `<div class="grid4" style="margin-bottom:14px"><div class="kpi ${c.cash < 0 ? 'bad' : ''}"><div class="v">${money(c.cash)}</div><div class="l">Cash</div></div>
+      <div class="kpi"><div class="v">${money(rec.reduce((a, i) => a + i.amount, 0))}</div><div class="l">To receive (${rec.length})</div></div>
+      <div class="kpi ${c._credit_hold ? 'bad' : ''}"><div class="v">${money(bills.reduce((a, b) => a + b.amount, 0))}</div><div class="l">Bills to pay (${bills.length})</div>${c._credit_hold ? '<div class="s t-red">Credit hold: suppliers stop delivering</div>' : ''}</div>
+      <div class="kpi"><div class="v">${money(Object.values(mc).reduce((a, b) => a + b, 0))}</div><div class="l">Monthly costs</div><div class="s">wages ${money(mc.wages)} · vehicles ${money(mc.vehicles)} · rent ${money(mc.rent)} · interest ${money(mc.interest)}</div></div></div>
+    ${Object.keys(c.deposits).length ? `<div class="panel"><h2>Received payments to process</h2>${table(['Payment', 'Invoice', 'Amount', 'Received'], vals(c.deposits).map((d) => tr([d.id, d.invoice, { r: money(d.amount) }, esc(fmtDay(d.day))])))}</div>` : ''}
+    <div class="grid2"><div class="panel"><h2>Open invoices</h2>${table(['Invoice', 'Customer', 'Amount', 'Due', 'Reminders', ''], sortBy(rec, (i) => i.due).map((i) => tr([i.id, esc(cust(i.customer).name), { r: money(i.amount) }, S.day > i.due ? `<b class="t-red">${esc(fmtDay(i.due))}</b>` : esc(fmtDay(i.due)), i.reminders, S.day >= i.due - 2 ? `<button class="btn sm" data-run="remind ${i.id}">Remind</button>` : ''])), { empty: 'No open invoices.' })}</div>
+    <div class="panel"><h2>Bills</h2>${table(['Bill', 'From', 'For', 'Amount', 'Due', ''], sortBy(bills, (b) => b.due).map((b) => tr([b.id, esc(b.supplier), esc(b.po || ''), { r: money(b.amount) }, S.day > b.due ? `<b class="t-red">${esc(fmtDay(b.due))}</b>` : esc(fmtDay(b.due)), `<button class="btn sm" data-run="pay ${b.id}">Pay</button>`])), { empty: 'No unpaid bills.' })}</div></div>
+    <div class="panel"><h2>Transactions</h2>${table(['Date', 'Amount', 'Description'], c.ledger.slice().reverse().slice(0, 60).map((l) => tr([esc(fmtDay(l.day)), { r: `<span class="${l.amount < 0 ? 't-red' : 't-green'}">${money2(l.amount)}</span>` }, esc(l.text)])))}</div>`;
+});
+
+// ================================================================ BANK
+route(/^\/bank$/, () => {
+  const c = co(); const b = c.bank;
+  const hist = S.world.rate_history.slice(-30);
+  const pc = page('Bank & loans', `<button class="btn" id="talkBtn">☎ Talk to the bank</button>`);
+  const pts = hist.concat([[S.day, S.world.base_rate]]);
+  const minD = pts[0][0], maxD = Math.max(S.day, minD + 1), maxR = Math.max(4, ...pts.map((p) => p[1])) + 0.5;
+  const X = (d) => 40 + ((d - minD) / (maxD - minD)) * 540, Y = (r) => 140 - (r / maxR) * 120;
+  let path = ''; pts.forEach((p, i) => { path += (i ? ` H${X(p[0]).toFixed(1)} V${Y(p[1]).toFixed(1)}` : `M${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`); });
+  const chart = `<svg class="rate-chart" viewBox="0 0 600 160">${[0, 2, 4, 6, 8].filter((r) => r <= maxR).map((r) => `<line x1="40" x2="580" y1="${Y(r)}" y2="${Y(r)}" stroke="var(--line)"/><text x="34" y="${Y(r) + 4}" font-size="10" text-anchor="end" fill="var(--muted)">${r}%</text>`).join('')}
+    <path d="${path}" fill="none" stroke="var(--accent)" stroke-width="2.5"/>${hist.map((p) => `<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="3" fill="var(--accent-2)"><title>${fmtDay(p[0], true)}: ${p[1].toFixed(2)}%</title></circle>`).join('')}
+    <text x="40" y="156" font-size="10" fill="var(--muted)">${fmtDay(minD, true)}</text><text x="580" y="156" font-size="10" text-anchor="end" fill="var(--muted)">today</text></svg>`;
+  const loans = vals(b.loans).filter((l) => l.status === 'active');
+  pc.innerHTML = `${b.hearing != null ? `<div class="hold-banner"><b>Bankruptcy hearing on ${esc(fmtDay(b.hearing, true))}.</b> Bring your balance above -${money(b.overdraft)} before then, or ask the bank to postpone (${b.postponed}/2 used).
+      <div class="flex" style="margin-top:8px"><button class="btn" data-run="bank talk postpone">Ask to postpone</button><button class="btn" data-run="bank talk restructure">Ask for a restructuring</button></div></div>` :
+      b.warning != null ? `<div class="hold-banner"><b>Warning:</b> you are over your overdraft limit since ${esc(fmtDay(b.warning))}. The bank files for bankruptcy if this lasts 20 days.</div>` : ''}
+    <div class="grid4" style="margin-bottom:14px"><div class="kpi"><div class="v">${S.world.base_rate.toFixed(2)}%</div><div class="l">Central bank rate</div><div class="s">reviewed every six weeks</div></div>
+      <div class="kpi ${'DE'.includes(b.rating) ? 'bad' : b.rating === 'A' ? 'good' : ''}"><div class="v">${esc(b.rating)}</div><div class="l">Your credit rating</div><div class="s">reputation, debt, payments, taxes</div></div>
+      <div class="kpi"><div class="v">${money(b.debt)}</div><div class="l">Total loans</div><div class="s">${loans.length} loan(s) · missed payments ${b.missed}</div></div>
+      <div class="kpi"><div class="v">${money(b.overdraft)}</div><div class="l">Overdraft limit</div><div class="s">interest ${(S.world.base_rate + 8).toFixed(2)}% per year</div></div></div>
+    <div class="grid2"><div class="panel"><h2>Interest rate history</h2>${chart}<p class="small muted">Loans taken at different moments carry different rates. A variable loan follows this line; a fixed loan keeps its rate for the whole term.</p></div>
+    <div class="panel"><h2>Borrow today ${b.limit ? `<span class="small muted" style="font-weight:400">limit ${money(b.limit)}</span>` : ''}</h2>
+      ${Object.keys(b.offers).length ? `<div class="choices">${Object.entries(b.offers).map(([k, o]) => `<button class="choice" data-loan="${k}"><b>${k === 'variable' ? 'Variable rate' : 'Fixed for ' + o.months / 12 + ' year' + (o.months > 12 ? 's' : '')} · ${o.rate.toFixed(2)}%</b><span class="small muted">${o.months} months${k === 'variable' ? ', follows the central bank' : ', 2% fee if repaid early'}</span></button>`).join('')}</div>` : `<div class="empty">The bank does not lend to companies with rating ${esc(b.rating)}.</div>`}</div></div>
+    <div class="panel"><h2>Your loans</h2>${table(['Loan', 'Type', 'Taken', 'Borrowed', 'Owed', 'Rate', 'Installment', 'Months left', ''], loans.map((l) => tr([l.id, badge(l.type === 'fixed' ? 'scheduled' : 'open', l.type), esc(fmtDay(l.start)), { r: money(l.original) }, { r: `<b>${money(l.principal)}</b>` }, l.rate.toFixed(2) + '%', { r: money(l.payment) + '/mo' }, l.months_left, `<button class="btn sm" data-repay="${l.id}">Repay…</button>`])), { empty: 'No loans.' })}
+    ${b.holiday_until >= S.day ? `<p class="small">Payment holiday until ${esc(fmtDay(b.holiday_until, true))}.</p>` : ''}</div>`;
+  $$('[data-loan]', pc).forEach((btn) => { btn.onclick = async () => { const o = b.offers[btn.dataset.loan]; const v = await form(`Loan at ${o.rate.toFixed(2)}%`, [{ name: 'a', label: `Amount (up to ${money(b.limit)})`, type: 'number', value: Math.min(20000, b.limit), min: 1000, step: 1000 }], 'Take loan', `Installment for €10,000 over ${o.months} months: about ${money(10000 * (o.rate / 1200) / (1 - Math.pow(1 + o.rate / 1200, -o.months)))} per month.`); if (v) run(`loan ${v.a} ${btn.dataset.loan}`); }; });
+  $$('[data-repay]', pc).forEach((btn) => { btn.onclick = async () => { const l = b.loans[btn.dataset.repay]; const v = await form('Repay ' + l.id, [{ name: 'a', label: `Amount (owed ${money(l.principal)})`, type: 'number', value: Math.min(Math.floor(l.principal), Math.max(0, Math.floor(c.cash))) }], 'Repay', l.type === 'fixed' ? 'Early repayment of a fixed loan costs a 2% fee.' : ''); if (v) run(`repay ${l.id} ${v.a >= l.principal ? 'all' : v.a}`); }; });
+  $('#talkBtn').onclick = () => {
+    const m = modal({ title: 'Talk to the bank', body: `<div class="choices">
+      <button class="choice" data-t="postpone"><b>Postpone the bankruptcy hearing</b><span class="small muted">Buys 20 working days, at most twice. The bank looks at your invoices and open work.</span></button>
+      <button class="choice" data-t="holiday"><b>Payment holiday</b><span class="small muted">No installments for 3 months, once a year. Interest is added to the loan.</span></button>
+      <button class="choice" data-t="overdraft"><b>Raise the overdraft limit</b><span class="small muted">+€10,000 if your rating allows it.</span></button>
+      <button class="choice" data-t="restructure"><b>Restructure your debt</b><span class="small muted">Turns a negative balance into a 5-year loan and clears missed payments.</span></button></div>` });
+    $$('[data-t]', m.el).forEach((x) => { x.onclick = () => { m.close(); run('bank talk ' + x.dataset.t, { show: 'modal', title: 'The bank' }); }; });
+  };
+});
+
+// ================================================================ TAXES
+route(/^\/taxes$/, () => {
+  const c = co(); const t = c.tax;
+  const rets = sortBy(vals(t.returns), (r) => -r.created);
+  const bills = vals(t.bills).filter((b) => b.status === 'unpaid');
+  const pc = page('Taxes', `<button class="btn" data-run="tax file all">File all returns</button><button class="btn" data-run="tax pay all">Pay all tax bills</button><button class="btn ${t.accountant ? '' : 'primary'}" data-run="accountant ${t.accountant ? 'off' : 'on'}">${t.accountant ? 'Stop accountant' : 'Hire accountant (€300/mo)'}</button>`);
+  pc.innerHTML = `<p class="muted small" style="margin-top:-6px">VAT every quarter, payroll tax every month, corporate income tax every year. Filing or paying late costs fines and can lead to audits. ${t.accountant ? '<b>Your accountant handles it.</b>' : ''} Estimated owed: <b>${money(t.liabilities)}</b>.</p>
+    <div class="grid2"><div class="panel"><h2>Returns</h2>${table(['Return', 'What', 'Amount', 'Deadline', 'Status', ''], rets.slice(0, 30).map((r) => tr([r.id, esc(r.label), { r: money(r.amount) }, r.status === 'open' && r.deadline < S.day ? `<b class="t-red">${esc(fmtDay(r.deadline))}</b>` : esc(fmtDay(r.deadline)), badge(r.status === 'open' ? (r.deadline < S.day ? 'overdue' : 'open') : 'paid', r.status), r.status === 'open' || r.status === 'estimated' ? `<button class="btn sm" data-run="tax file ${r.id}">File</button>` : ''])), { empty: 'No returns yet.' })}</div>
+    <div class="panel"><h2>Tax bills</h2>${table(['Bill', 'What', 'Amount', 'Due', ''], bills.map((b) => tr([b.id, esc(b.text), { r: money(b.amount) }, b.due < S.day ? `<b class="t-red">${esc(fmtDay(b.due))}</b>` : esc(fmtDay(b.due)), `<button class="btn sm" data-run="tax pay ${b.id}">Pay</button>`])), { empty: 'No unpaid tax bills.' })}</div></div>`;
+});
+
+// ================================================================ MAP
+route(/^\/map(?:\/(.+))?$/, (city) => {
+  const c = co();
+  if (city && ST.cities[city]) {
+    const here = vals(c.customers).filter((x) => x.city === city);
+    const lay = ST.layouts[city];
+    const pc = page(`${esc(city)} <span class="muted small" style="font-weight:400">${['', 'village', 'small town', 'town', 'city', 'capital'][ST.city_size[city] || 2]} · ${c._distances[city]} km from HQ${ST.lez.includes(city) ? ' · zero-emission zone possible' : ''}</span>`, `<button class="btn" data-run="prospect ${q(city)}">☎ Cold call in ${esc(city)}</button>`, `<a href="#/map">Map of Kaldoria</a> › ${esc(city)}`);
+    pc.innerHTML = `<div class="map-wrap"><div><div class="map-box" id="cityBox"></div>
+      <div class="legend"><span><i style="background:#d9a382"></i>houses</span><span><i style="background:#a89cc8"></i>apartment blocks</span><span><i style="background:#86b7d1"></i>offices</span><span><i style="background:#b9bcb4"></i>industry</span><span><i style="background:#1e8a93;border-radius:50%"></i>your customer</span><span><i style="background:#d98a1c;border-radius:50%"></i>customer with active work</span><span><i style="background:#f0b429;border-radius:50%"></i>your HQ</span></div></div>
+      <div><div class="panel"><h2>Your customers here (${here.length})</h2><div class="city-list">${here.map((x) => `<a href="#/customers/${x.id}"><span>${esc(x.name)}<br><span class="small muted">${esc(x.street)}</span></span><span class="small muted">${esc(x.building || '')}${x.floor ? ' ' + x.floor : ''}</span></a>`).join('') || '<div class="empty">No customers yet.</div>'}</div></div>
+      <div class="panel"><h2>Districts</h2>${lay.map((d) => `<div style="margin-bottom:8px"><b>${esc(d.name)}</b> <span class="small muted">${esc((KIND[d.kind] || {}).label || d.kind)}</span><div class="small muted">${d.streets.map((s) => esc(s.street) + (s.type === 'apartment' ? ` (${s.floors} floors)` : '')).join(' · ')}</div></div>`).join('')}</div></div></div>`;
+    mountCityMap($('#cityBox'), city, (cu) => { location.hash = '#/customers/' + cu; });
+    return;
+  }
+  const pc = page(`Map of the ${esc(ST.country)}`);
+  const list = sortBy(Object.keys(ST.cities), (n) => c._distances[n]);
+  pc.innerHTML = `<div class="map-wrap"><div><div class="map-box" id="countryBox"></div>
+    <div class="legend"><span><i style="background:#f0b429;border-radius:50%"></i>your HQ</span><span><i style="background:#1e8a93;border-radius:50%"></i>number of customers</span><span><i style="border:2px dashed #1e8a93;background:none"></i>active work</span><span><i style="background:#f0b429"></i>main road</span><span><i style="background:#d0553f;transform:rotate(45deg)"></i>other players</span><span><i style="border:1.5px dashed #2e8b57;background:none;border-radius:50%"></i>zero-emission zone (when in force)</span><span>scroll to zoom · drag to move · click a city</span></div></div>
+    <div class="panel"><h2>Cities</h2><div class="city-list">${list.map((n) => { const k = vals(c.customers).filter((x) => x.city === n).length; return `<a href="#/map/${encodeURIComponent(n)}"><span>${n === c.hq ? '⌂ ' : ''}<b>${esc(n)}</b>${ST.lez.includes(n) ? ' <span class="chip">ZE</span>' : ''}</span><span class="small muted">${k ? k + ' cust. · ' : ''}${c._distances[n]} km</span></a>`; }).join('')}</div></div></div>`;
+  mountCountryMap($('#countryBox'), (n) => { location.hash = '#/map/' + encodeURIComponent(n); });
+});
+
+// ================================================================ NEWS
+route(/^\/news$/, () => {
+  const active = Object.entries(S.world.regs).filter(([, r]) => r.active);
+  const pc = page('News & regulations');
+  pc.innerHTML = `<div class="grid2" style="grid-template-columns: 2fr 1fr"><div class="panel"><h2>News</h2><div class="feed" style="max-height:none">${S.world.news.slice().reverse().map((n) => `<div class="item news"><div class="when">${esc(fmtDay(n.day, true))}</div>${gt(n.text)}</div>`).join('')}</div></div>
+    <div><div class="panel"><h2>Regulations in force</h2>${active.length ? active.map(([k, r]) => `<div style="margin-bottom:10px"><b>${esc((ST.regulations[k] || {}).name || k)}</b>${r.until != null ? ` <span class="small muted">until about ${esc(fmtDay(r.until))}</span>` : ''}<div class="small muted">${esc((ST.regulations[k] || {}).on || '')}</div></div>`).join('') : '<div class="empty">No special regulations right now.</div>'}</div>
+    <div class="panel"><h2>Product lifecycle</h2><p class="small muted">Systems at end of life (discontinued soon):</p>${vals(S.world.products).filter((m) => m.status === 'eol').map((m) => `<div class="small">${esc(m.name)} - until ${esc(fmtDay(m.discontinue_day))}</div>`).join('') || '<div class="small muted">none</div>'}</div></div></div>`;
+});
+
+// ================================================================ GROUP & MARKET
+route(/^\/market$/, () => {
+  const c = co();
+  const mine = S.companies.filter((x) => x.mine);
+  const others = S.companies.filter((x) => !x.mine);
+  const pc = page('Group & market', `<button class="btn primary" id="foundBtn">＋ Found a sister company</button>`);
+  pc.innerHTML = `<div class="panel"><h2>Your companies</h2>${table(['ID', 'Name', 'HQ', 'Fields', 'Staff', 'Reputation', 'Value', ''], mine.map((x) => tr([x.id, `<b>${esc(x.name)}</b>${x.id === c.id ? ' ' + badge('active', 'managing') : ''}`, esc(x.hq), esc(x.fields.map(fieldName).join(', ')), x.staff, x.reputation, { r: money(x.value) },
+      x.id !== c.id ? `<button class="btn sm" data-run="switch ${x.id}">Manage</button> <button class="btn sm" data-transfer="${x.id}">Transfer cash</button>` : ''])))}</div>
+    <div class="panel"><h2>Businesses for sale</h2>${table(['ID', 'Name', 'City', 'Fields', 'Staff', 'Reputation', 'Asking', ''], S.world.market.map((b) => tr([b.id, `<b>${esc(b.name)}</b>`, esc(b.city || '-'), esc(b.fields.map(fieldName).join(', ')), b.staff, b.reputation ?? '-', { r: money(b.asking) }, `<button class="btn sm primary" data-offer="${b.id}" data-ask="${b.asking}">Make offer</button>`])), { empty: 'Nothing for sale right now.' })}</div>
+    ${others.length ? `<div class="panel"><h2>Other players' companies</h2>${table(['ID', 'Name', 'Owner', 'HQ', 'Fields', 'Staff', 'Est. value', ''], others.map((x) => tr([x.id, `<b>${esc(x.name)}</b>`, esc(x.owner_name), esc(x.hq), esc(x.fields.map(fieldName).join(', ')), x.staff, { r: money(x.value) }, `<button class="btn sm" data-offer="${x.id}" data-ask="${x.value}">Make offer</button> <button class="btn sm" data-run="inspect ${x.id}" data-show="modal">Inspect</button>`])))}</div>` : ''}
+    <div class="panel"><h2>Offers</h2>${table(['Offer', 'Buyer', 'Company', 'Price', 'Status', ''], S.world.offers.map((o) => { const iAmSeller = mine.some((x) => x.id === o.target); return tr([o.id, esc((S.companies.find((x) => x.id === o.buyer) || {}).name || o.buyer), esc((S.companies.find((x) => x.id === o.target) || {}).name || (S.world.market.find((x) => x.id === o.target) || {}).name || o.target), { r: money(o.price) }, badge(o.status),
+      ['pending', 'countered'].includes(o.status) ? `<button class="btn sm ok" data-run="accept ${o.id}">Accept</button> <button class="btn sm" data-counter-of="${o.id}" data-p="${o.price}">Counter</button> <button class="btn sm danger" data-run="decline ${o.id}">Decline</button>` : '']); }), { empty: 'No offers.' })}</div>`;
+  $$('[data-offer]', pc).forEach((b) => { b.onclick = async () => { const v = await form('Make an offer', [{ name: 'p', label: 'Price', type: 'number', value: Math.round(+b.dataset.ask || 50000) }], 'Send offer', 'Paid by the company you are managing now.'); if (v) run(`offer ${b.dataset.offer} ${v.p}`); }; });
+  $$('[data-transfer]', pc).forEach((b) => { b.onclick = async () => { const v = await form('Transfer cash', [{ name: 'a', label: 'Amount', type: 'number', value: 10000 }], 'Transfer'); if (v) run(`transfer ${v.a} ${b.dataset.transfer}`); }; });
+  $$('[data-counter-of]', pc).forEach((b) => { b.onclick = async () => { const v = await form('Counter offer', [{ name: 'p', label: 'Price', type: 'number', value: Math.round(+b.dataset.p * 1.15) }], 'Send'); if (v) run(`counter ${b.dataset.counterOf} ${v.p}`); }; });
+  $('#foundBtn').onclick = async () => { const v = await form('Found a sister company', [{ name: 'n', label: 'Name', wide: true }, { name: 'f', label: 'Field', type: 'select', options: c.fields.map((f) => [f, fieldName(f)]) }, { name: 'city', label: 'City', type: 'select', value: c.hq, options: Object.keys(ST.cities).sort().map((x) => [x, x]) }, { name: 'cap', label: 'Starting capital (from this company)', type: 'number', value: 20000 }], 'Found'); if (v && v.n) run(`found ${v.n} | ${v.f} | ${v.city} | ${v.cap}`); };
+});
+
+// ================================================================ TENDERS
+route(/^\/tenders$/, () => {
+  const c = co();
+  const pc = page('Public tenders');
+  pc.innerHTML = `<p class="muted small" style="margin-top:-6px">Large public jobs. The lowest bid under the hidden maximum wins at the deadline.</p><div class="panel flush">${table(['Tender', 'Title', 'City', 'Field', 'Deadline', 'Est. value', 'Bids', 'Your bid', 'Status', ''], S.world.tenders.map((t) => { const f = (ST.jobs[t.job] || {}).field; const can = c.fields.includes(f);
+    return tr([t.id, `<b>${esc(t.title)}</b>`, esc(t.city), esc(fieldName(f)), esc(fmtDay(t.deadline)), { r: money(t.fair) }, t._bids, t._my_bid ? money(t._my_bid) : '-', badge(t.status, t.winner ? 'won by ' + ((S.companies.find((x) => x.id === t.winner) || {}).name || t.winner) : null),
+      t.status === 'open' && can ? `<button class="btn sm primary" data-bid="${t.id}" data-fair="${t.fair}">Bid…</button>` : t.status === 'open' ? '<span class="small muted">no license</span>' : '']); }), { empty: 'No tenders at the moment.' })}</div>`;
+  $$('[data-bid]', pc).forEach((b) => { b.onclick = async () => { const v = await form('Bid on ' + b.dataset.bid, [{ name: 'p', label: 'Your price', type: 'number', value: Math.round(+b.dataset.fair) }], 'Place bid'); if (v) run(`bid ${b.dataset.bid} ${v.p}`); }; });
+});
+
+// ================================================================ PLAYERS
+route(/^\/players$/, () => {
+  const pc = page('Players & leaderboard');
+  const board = sortBy(S.companies, (x) => -x.value);
+  pc.innerHTML = `${S.mode === 'multi' ? `<div class="panel"><h2>Players</h2>${table(['Player', 'Online', 'Companies', 'Ready'], S.players.map((p) => tr([`<b>${esc(p.name)}</b>${p.id === S.pid ? ' (you)' : ''}`, p.online ? '<span class="t-green">● online</span>' : '<span class="muted">offline</span>', p.companies, p.ready ? '✓' : ''])))}
+    <div class="flex" style="margin-top:10px"><input id="chat" placeholder="Message to everybody"><button class="btn primary" id="chatBtn">Send</button></div>
+    ${SESSION && SESSION.host ? `<div class="flex" style="margin-top:10px"><span class="small muted">Host:</span><button class="btn sm" data-run="/force">End the day for everybody</button><button class="btn sm" data-run="/jump">Jump for everybody</button><button class="btn sm" data-run="/save">Save</button><button class="btn sm" data-run="/info" data-show="modal">Info</button></div>` : ''}</div>` : ''}
+    <div class="panel"><h2>Leaderboard</h2>${table(['#', 'Company', 'Owner', 'HQ', 'Fields', 'Staff', 'Reputation', 'Value'], board.map((x, i) => tr([i + 1, `<b>${esc(x.name)}</b>`, esc(x.owner_name), esc(x.hq), esc(x.fields.map(fieldName).join(', ')), x.staff, x.reputation, { r: money(x.value) }])))}</div>`;
+  if ($('#chatBtn')) { const send = () => { const v = $('#chat').value.trim(); if (v) run('say ' + v); }; $('#chatBtn').onclick = send; $('#chat').onkeydown = (e) => { if (e.key === 'Enter') send(); }; }
+});
+
+// ================================================================ CONSOLE & HELP
+route(/^\/console$/, () => {
+  const pc = page('Command line', `<button class="btn" data-run="help" data-show="modal">All commands</button>`);
+  pc.innerHTML = `<p class="small muted" style="margin-top:-6px">Every action in the game is a command, the same as in the text version. Buttons send these commands for you; here you can type them yourself.</p>
+    <div class="console" id="con">${CONSOLE.slice(-200).map((e) => (e.cmd ? `<div class="cmd">› ${esc(e.cmd)}</div>` : `<pre class="gt">${gt(e.out)}</pre>`)).join('') || '<pre class="gt">Type a command below, for example: status, requests, help quote</pre>'}</div>
+    <div class="console-in"><input id="conIn" placeholder="command…" autocomplete="off" spellcheck="false"><button class="btn primary" id="conGo">Run</button></div>`;
+  const con = $('#con'); con.scrollTop = con.scrollHeight;
+  const go = () => { const v = $('#conIn').value.trim(); if (!v) return; HIST.push(v); HI = HIST.length; run(v, { show: 'none' }).then(() => { const i = $('#conIn'); if (i) i.focus(); }); };
+  $('#conGo').onclick = go;
+  $('#conIn').onkeydown = (e) => { if (e.key === 'Enter') go(); else if (e.key === 'ArrowUp') { if (HI > 0) { HI--; e.target.value = HIST[HI]; } e.preventDefault(); } else if (e.key === 'ArrowDown') { if (HI < HIST.length) { HI++; e.target.value = HIST[HI] || ''; } e.preventDefault(); } };
+  setTimeout(() => $('#conIn') && $('#conIn').focus(), 30);
+});
+route(/^\/help$/, async () => {
+  const pc = page('Guide & help');
+  pc.innerHTML = '<div class="empty">Loading…</div>';
+  const [g, h] = await Promise.all([api.post('cmd', { lines: ['guide'], state: false }), api.post('cmd', { lines: ['help'], state: false })]);
+  if (location.hash !== '#/help') return;
+  pc.innerHTML = `<div class="grid2"><div class="panel"><h2>How to run your company</h2><pre class="gt">${gt(g.out)}</pre></div><div class="panel"><h2>All commands</h2><pre class="gt">${gt(h.out)}</pre></div></div>`;
+});

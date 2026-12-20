@@ -158,6 +158,14 @@ class Server:
                     msg = json.loads(line)
                 except ValueError:
                     continue
+                if msg.get("type") == "state":
+                    from . import uistate
+                    with self.lock:
+                        try:
+                            cl.send(type="state", data=uistate.snapshot(self.g, pid))
+                        except Exception as e:
+                            cl.send(type="state", data=None, error=repr(e))
+                    continue
                 if msg.get("type") != "cmd":
                     continue
                 text = str(msg.get("line", ""))[:2000]

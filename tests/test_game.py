@@ -447,5 +447,102 @@ class Multiplayer(unittest.TestCase):
         server.stop()
 
 
+class GameWindow(unittest.TestCase):
+    """The game window: a local web server that runs the same game commands."""
+
+    def _start(self):
+        from cyc import webui
+        app = webui.make_app({"auto_update": False, "port": 47474}, 0)
+        threading.Thread(target=app.httpd.serve_forever, daemon=True).start()
+        self.addCleanup(app.shutdown)
+        return app
+
+    def _call(self, app, path, body=None, token=True):
+        import urllib.request
+        import urllib.error
+        base = app.url.split("/?")[0]
+        req = urllib.request.Request(base + path, data=None if body is None else json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", "X-Token": app.token if token else "x"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                raw = r.read()
+                return r.status, (json.loads(raw) if path.startswith("/api/") else raw)
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read() or b"{}") if path.startswith("/api/") else None
+
+    def test_single_player_in_the_window(self):
+        app = self._start()
+        code, page = self._call(app, "/index.html")
+        self.assertEqual(code, 200)
+        self.assertIn(b"Control your Company", page)
+        for f in ("/core.js", "/pages.js", "/maps.js", "/app.css", "/icon.svg"):
+            self.assertEqual(self._call(app, f)[0], 200, f)
+        self.assertEqual(self._call(app, "/../cyc/engine.py")[0], 404)
+        self.assertEqual(self._call(app, "/api/home", token=False)[0], 403, "the key is required")
+        code, home = self._call(app, "/api/home")
+        self.assertEqual(code, 200)
+        self.assertIsNone(home["session"])
+        code, st = self._call(app, "/api/static")
+        self.assertEqual(len(st["layouts"]), len(data.CITIES))
+        code, r = self._call(app, "/api/new", {"name": "Win", "company": "Window BV", "field": "plumbing", "city": "Riverton"})
+        self.assertEqual(code, 200, r)
+        code, r = self._call(app, "/api/state")
+        comp = r["state"]["company"]
+        self.assertEqual(comp["name"], "Window BV")
+        self.assertIn("_alerts", comp)
+        req = next(iter(comp["requests"]))
+        code, r = self._call(app, "/api/cmd", {"lines": ["calc new %s" % req]})
+        self.assertIn("Calculation", strip(r["out"]))
+        ca = next(iter(r["state"]["company"]["calcs"]))
+        code, r = self._call(app, "/api/cmd", {"lines": ["calc rate %s 70" % ca, "calc send %s" % ca]})
+        self.assertIn("sent", strip(r["out"]))
+        for _ in range(5):
+            code, r = self._call(app, "/api/cmd", {"lines": ["end"]})
+        self.assertTrue(r["notes"], "day reports arrive as notes")
+        self.assertGreater(r["state"]["day"], 0)
+        code, n = self._call(app, "/api/notes?since=0")
+        self.assertTrue(n["notes"])
+        code, r = self._call(app, "/api/cmd", {"lines": ["nonsense"]})
+        self.assertIn("Unknown command", strip(r["out"]))
+        self.assertEqual(self._call(app, "/api/save", {})[0], 200)
+        self.assertEqual(self._call(app, "/api/leave", {})[0], 200)
+        code, home = self._call(app, "/api/home")
+        self.assertIn("Window_BV", [x["name"] for x in home["saves"]])
+        code, r = self._call(app, "/api/load", {"save": "Window_BV"})
+        self.assertEqual(code, 200, r)
+        self.assertGreater(self._call(app, "/api/state")[1]["state"]["day"], 0)
+
+    def test_host_and_join_in_the_window(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        host, guest = self._start(), self._start()
+        code, r = self._call(host, "/api/host", {"name": "Hosty", "game": "wintest", "port": port})
+        self.assertEqual(code, 200, r)
+        code, r = self._call(host, "/api/state")
+        self.assertIsNone(r["state"]["company"])
+        self.assertTrue(r["session"]["host"])
+        code, r = self._call(host, "/api/cmd", {"lines": ["newcompany Host Co | electrical | Brightwater"]})
+        self.assertEqual(r["state"]["company"]["name"], "Host Co")
+        code, r = self._call(guest, "/api/join", {"name": "Guesty", "host": "127.0.0.1", "port": port})
+        self.assertEqual(code, 200, r)
+        code, r = self._call(guest, "/api/cmd", {"lines": ["newcompany Guest Co | plumbing | Ashford"]})
+        self.assertEqual(r["state"]["company"]["name"], "Guest Co")
+        self.assertEqual(len(r["state"]["players"]), 2)
+        self.assertNotIn("Host Co", json.dumps(r["state"]["company"]), "company data stays private")
+        day = r["state"]["day"]
+        self._call(host, "/api/cmd", {"lines": ["end"]})
+        code, r = self._call(guest, "/api/cmd", {"lines": ["end"]})
+        time.sleep(0.3)
+        code, r = self._call(guest, "/api/state")
+        self.assertGreater(r["state"]["day"], day, "the day advances when both are ready")
+        code, r = self._call(guest, "/api/cmd", {"lines": ["say hello from the window"]})
+        time.sleep(0.3)
+        code, n = self._call(host, "/api/notes?since=0")
+        self.assertTrue(any("hello from the window" in x["text"] for x in n["notes"]))
+        self._call(guest, "/api/leave", {})
+        self._call(host, "/api/leave", {})
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

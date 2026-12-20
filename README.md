@@ -1,6 +1,6 @@
 # Control your Company
 
-A text based management game for 1–4 players. You run a technical installation
+A management game for 1–4 players. You run a technical installation
 company: you answer quote requests, haggle with customers, plan installations,
 order equipment with real delivery times, hire and train staff, and grow into
 new technical branches. Later you buy other businesses, start sister companies,
@@ -17,6 +17,20 @@ Get the latest `ControlYourCompany-x.y.z.zip` from the
 | macOS / Linux | `sh install.sh` | `sh uninstall.sh` |
 
 Saved games are kept outside the program folder and are only deleted if you say so when uninstalling.
+
+## The game window
+
+The game opens in its own window, built on our FieldPlan work order app with a teal and amber colour scheme:
+
+- A sidebar with every part of your company: dashboard, mail, requests, calculations, quotes, customers, work orders, planning board, purchasing, staff, technical fields, contracts, finance, bank and taxes.
+- **Drawn maps**: the country map of Kaldoria with coast, rivers, lakes, forests, roads, your HQ and the other players, and a street plan of every city with its districts, houses, apartment blocks, offices, parks and your customers. Scroll to zoom, drag to move, click a city or a customer.
+- **Planning board**: drag a work order onto an employee and a day. The crew, a van that fits and the start date are set for you.
+- **Calculation editor**: change quantities, costs and prices in the lines, set the rate, markup, discount, start date and how long the price is valid.
+- Buttons for everything, plus a command line at the top that accepts every text command (`Console` shows the full output).
+- Light and dark mode, and reports at the end of each day.
+- Multiplayer (host and join) works in the window too.
+
+The window uses Edge or Chrome in app mode if they are installed, otherwise your default browser. It only listens on your own computer. Prefer the classic text version? Start it with `--text`, or choose **W** in the text menu to open the window from there.
 
 ## What's in the game
 
@@ -86,7 +100,8 @@ GitHub Actions then runs the tests on Windows, macOS and Linux and publishes a n
 ## Development
 
 ```bash
-python3 game/main.py --no-update     # play from the source tree
+python3 game/main.py --no-update     # play from the source tree (opens the window)
+python3 game/main.py --no-update --text   # classic text version
 python3 -m unittest discover -s tests -v
 python3 tools/build_zip.py            # builds dist/ControlYourCompany-<version>.zip
 ```

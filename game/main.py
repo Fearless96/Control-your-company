@@ -223,15 +223,31 @@ def check_updates():
         say("You have the latest version (%s)." % VERSION)
 
 
+def window_mode():
+    """Play in the game window (the default)."""
+    from cyc import webui
+    say(c("Opening the game window...", "cyan"))
+    webui.serve(SETTINGS, open_browser="--no-browser" not in sys.argv, log=say)
+    say("Game closed. See you next time!")
+
+
 def main():
     if "--version" in sys.argv:
         print(VERSION)
         return
     if "--no-update" not in sys.argv:
         updater.auto_update(SETTINGS, say)
-    banner()
+    if "--text" not in sys.argv:
+        banner()
+        try:
+            return window_mode()
+        except OSError as e:
+            say(c("The game window could not start (%s). Using the text version." % e, "yellow"))
+    else:
+        banner()
     while True:
         say("\n" + c("MAIN MENU", "b"))
+        say("  W. Open the game window")
         say("  1. New single player game")
         say("  2. Load single player game")
         say("  3. Host multiplayer game (up to 4 players)")
@@ -258,6 +274,8 @@ def main():
             settings_menu()
         elif v == "6":
             check_updates()
+        elif v.lower() == "w":
+            return window_mode()
         elif v in ("0", "q", "quit"):
             say("Goodbye!")
             return

@@ -11,7 +11,7 @@ TOP = "ControlYourCompany-%s" % VERSION
 README = """Control your Company %(v)s
 =========================
 
-A text based management game: run your own technical installation company.
+A management game: run your own technical installation company.
 
 INSTALL
   Windows       : double-click  Install-Windows.bat
