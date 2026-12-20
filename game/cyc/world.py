@@ -32,6 +32,11 @@ def init_world(g):
                     old["status"] = "discontinued"
                     old["discontinue_day"] = -random.randint(1, 60)
                 cur["cost"] = max(cur["cost"], old["cost"])
+    from .geography import migrate_city
+    for b in w["market"].values():
+        b["city"] = migrate_city(b["city"])
+    for t in w["tenders"].values():
+        t["city"] = migrate_city(t["city"])
     while len(w["market"]) < 5:
         _new_market_business(g)
 
@@ -197,6 +202,9 @@ def world_day(g, day):
         g.news(c("FOR SALE", "magenta") + " %s (%s, %d staff) is for sale, asking %s." % (
             b["name"], ", ".join(data.FIELDS[f]["name"] for f in b["fields"]), len(b["employees"]), money(b["asking"])))
 
+    from . import bank, b2b
+    bank.world_day(g, day)
+    b2b.world_day(g, day)
     # public tenders
     open_t = [t for t in w["tenders"].values() if t["status"] == "open"]
     if len(open_t) < 3 and day > 5 and random.random() < 0.04:

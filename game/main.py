@@ -69,7 +69,7 @@ def setup_company(g, pid):
     field = ask("Field", "electrical", data.ROOT_FIELDS)
     say("Cities: " + ", ".join(sorted(data.CITIES)))
     while True:
-        city = ask("Home city", "Utrecht")
+        city = ask("Home city", data.DEFAULT_CITY)
         try:
             return g.create_company_for(pid, cname, field.lower(), city)
         except Exception as e:

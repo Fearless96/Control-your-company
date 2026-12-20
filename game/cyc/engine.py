@@ -4,14 +4,14 @@ import math
 import random
 import shlex
 
-from . import data, world, company as co, contracts, taxes, VERSION
+from . import data, world, company as co, contracts, taxes, bank, b2b, calc, VERSION
 from .util import (c, money, fmt_day, table, header, bar, add_workdays, next_monday,
                    parse_day, is_workday, date_of, person_name, business_name, strip)
 
 COMMANDS = {}
 ALIASES = {}
-CATEGORY_ORDER = ["Basics", "Mail & contacts", "Customers", "Requests & quotes", "Work orders & planning",
-                  "Purchasing", "Staff & training", "Contracts & suppliers", "Technical fields", "Finance", "Taxes",
+CATEGORY_ORDER = ["Basics", "Mail & contacts", "Customers", "Requests & quotes", "Calculations", "Work orders & planning",
+                  "Purchasing", "Staff & training", "Contracts & suppliers", "Technical fields", "Finance", "Bank & loans", "Taxes",
                   "Group & acquisitions",
                   "World & multiplayer"]
 
@@ -373,6 +373,17 @@ def cmd_guide(g, pid, comp, args, rest):
         "11. Staff can slack off: watch for LOW OUTPUT, use 'review', 'visit' and 'talk'.",
         "   Dismissal ('fire') and resignations take one month notice.",
         "12. Short on time? 'jump' skips to the next moment that needs you, 'jump +10' or 'wait 5'.",
+        "13. Calculations: 'calc new R1' builds a costed quote (labour, travel, products, site costs).",
+        "   Change lines, rate, markup, start and valid-until date, then 'calc send CA1'. 'calcs' lists them.",
+        "   Customers sometimes answer after your price expired and still want it:",
+        "   'calc honour CA1', 'calc requote CA1 <price>' or 'calc decline CA1'.",
+        "14. Some customers ask several companies (COMPETITIVE): the lowest good offer wins.",
+        "   Ask contractors or other players to quote for your work: 'rfq list', 'rfq WO1 SUB1', 'rfq accept RFQ1'.",
+        "15. The bank: 'bank' shows the central bank rate, your rating and loan offers.",
+        "   'loan 20000 fixed3' (fixed or variable rate), 'repay LN1 all'. Over your overdraft limit too long",
+        "   means a bankruptcy hearing - 'bank talk postpone|holiday|overdraft|restructure' may save you.",
+        "16. 'map' shows the Republic of Kaldoria; 'map Port Avelin' a city with districts and streets.",
+        "   Apartments on high floors and city-centre parking cost extra time on site.",
     ])
 
 
@@ -383,7 +394,7 @@ def cmd_status(g, pid, comp, args, rest):
     wos = comp["workorders"].values()
     cnt = lambda st: sum(1 for w in wos if w["status"] == st)
     lines = [header("%s  [%s]  %s" % (comp["name"], comp["id"], fmt_day(day))),
-             "Cash %s   Loan %s   Reputation %s %d   HQ %s" % (
+             "Cash %s   Loans %s   Reputation %s %d   HQ %s" % (
                  c(money(comp["cash"]), "green" if comp["cash"] >= 0 else "red"), money(comp["loan"]),
                  bar(comp["reputation"]), comp["reputation"], comp["hq"]),
              "Fields: %s" % ", ".join(data.FIELDS[f]["name"] for f in comp["fields"]),
@@ -423,6 +434,20 @@ def cmd_status(g, pid, comp, args, rest):
     for mc in comp["contracts"].values():
         if mc["status"] == "countered":
             alerts.append("Maintenance contract %s: customer counter offer" % mc["id"])
+    for q in comp["quotes"].values():
+        if q["status"] == "late":
+            alerts.append("Quote %s: customer wants the expired price - honour/requote/decline by %s" % (q["id"], fmt_day(q["late_deadline"])))
+    for rq in comp["rfqs"].values():
+        if rq["status"] == "quoted":
+            alerts.append("RFQ %s: %s quoted %s - 'rfq accept %s'" % (rq["id"], rq["name"], money(rq["price"]), rq["id"]))
+    bk = bank.state(comp)
+    if bk["hearing"] is not None:
+        alerts.insert(0, c("BANKRUPTCY HEARING on %s - get cash in or 'bank talk postpone'" % fmt_day(bk["hearing"]), "red", "b"))
+    elif bk["warning"] is not None:
+        alerts.insert(0, c("Bank warning: you are over your overdraft limit - see 'bank'", "red"))
+    for cl in comp["calcs"].values():
+        if cl["status"] == "draft" and comp["requests"][cl["request"]]["status"] == "open" and cl["due"] <= day + 2:
+            alerts.append("Calculation %s must be sent by %s" % (cl["id"], fmt_day(cl["due"])))
     for e in comp["employees"].values():
         if e.get("leaving") is not None:
             alerts.append("%s leaves on %s%s" % (e["name"], fmt_day(e["leaving"]), " (resigned)" if e.get("resigned") else ""))
@@ -670,15 +695,16 @@ def cmd_customers(g, pid, comp, args, rest):
 
 @cmd("Customers", "customer <CU> | customer add|edit ...")
 def cmd_customer(g, pid, comp, args, rest):
-    """Show a customer, or: customer add name="..." type=consumer|business city=... [street= contact= email= phone= notes=]; customer edit <CU> key=value"""
+    """Show a customer, or: customer add name="..." type=consumer|business city=... [street= building=house|apartment|office|industrial floor= contact= email= phone= notes=]; customer edit <CU> key=value"""
     need(args, "Usage: customer <id> | customer add ... | customer edit <id> ...")
     if args[0].lower() == "add":
         kv, _ = kv_args(args[1:])
-        need("name" in kv and "city" in kv, 'Usage: customer add name="Jan de Vries" type=consumer city=Utrecht street="Kerkstraat 4" contact="Jan" email=jan@mail.nl phone=06-12345678')
+        need("name" in kv and "city" in kv, 'Usage: customer add name="Jan de Vries" type=consumer city=Brightwater street="Mill Lane 4" contact="Jan" email=jan@mail.nl phone=06-12345678')
         ctype = kv.get("type", "consumer").lower()
         need(ctype in ("consumer", "business"), "type must be consumer or business")
         cu = co.add_customer(g, comp, kv["name"], ctype, match_city(kv["city"]), contact=kv.get("contact"),
-                             email=kv.get("email"), tel=kv.get("phone"), addr=kv.get("street"), notes=kv.get("notes", ""))
+                             email=kv.get("email"), tel=kv.get("phone"), addr=kv.get("street"), notes=kv.get("notes", ""),
+                             building=kv.get("building"), floor=int(kv.get("floor", 0)))
         return "Customer %s created: %s, %s, %s." % (cu["id"], cu["name"], cu["street"], cu["city"])
     if args[0].lower() == "edit":
         need(len(args) >= 3, "Usage: customer edit <CU> key=value ...")
@@ -692,6 +718,8 @@ def cmd_customer(g, pid, comp, args, rest):
     lines = [header("%s (%s)" % (cu["name"], cu["id"])),
              "Type: %s   Contact: %s" % (cu["type"], cu["contact"]),
              "Address: %s, %s (%d km from HQ)" % (cu["street"], cu["city"], world.distance(comp["hq"], cu["city"])),
+             "Building: %s%s   District: %s%s" % (cu.get("building") or "-", ", floor %d" % cu["floor"] if cu.get("floor") else "",
+                                                cu.get("district") or "-", "  (city centre: parking takes time)" if cu.get("centre") else ""),
              "E-mail: %s   Phone: %s" % (cu["email"], cu["phone"]),
              "Jobs done: %d   Last satisfaction: %s   Notes: %s" % (cu["jobs_done"], cu["satisfaction"] if cu["satisfaction"] is not None else "-", cu["notes"] or "-")]
     reqs = [r for r in comp["requests"].values() if r["customer"] == cu["id"]]
@@ -740,9 +768,10 @@ def cmd_requests(g, pid, comp, args, rest):
             continue
         cu = comp["customers"][r["customer"]]
         m = g.s["world"]["products"].get(r["model"]) if r["model"] else None
+        kind = c("competitive", "magenta") if r.get("lead") else c("RFQ", "magenta") if r.get("rfq") else ""
         rows.append([r["id"], cu["name"][:20], cu["city"], data.JOBS[r["job"]]["name"], (m["name"] if m else "-"),
-                     fmt_day(r["desired"])[4:], fmt_day(r["expires"])[4:], r["status"]])
-    return table(["ID", "Customer", "City", "Job", "Wished system", "Wants start", "Quote before", "Status"], rows) if rows else "No open requests. Try 'prospect', 'advertise' or calling customers."
+                     fmt_day(r["desired"])[4:], fmt_day(r["expires"])[4:], r["status"], kind])
+    return table(["ID", "Customer", "City", "Job", "Wished system", "Wants start", "Quote before", "Status", ""], rows) if rows else "No open requests. Try 'prospect', 'advertise' or calling customers."
 
 
 @cmd("Requests & quotes", "request <R> | request add <CU> <job> [model]")
@@ -772,7 +801,7 @@ def cmd_refuse(g, pid, comp, args, rest):
     return "Request %s declined; %s was informed." % (r["id"], cu["name"])
 
 
-@cmd("Requests & quotes", "estimate <R> [model]", aliases=("calc",))
+@cmd("Requests & quotes", "estimate <R> [model]", aliases=("est",))
 def cmd_estimate(g, pid, comp, args, rest):
     """Cost breakdown, lead time and requirement check for a request."""
     need(args, "Usage: estimate <request> [model]")
@@ -789,6 +818,15 @@ def cmd_estimate(g, pid, comp, args, rest):
              "Contact: %s, %s, %s" % (cu["contact"], cu["email"], cu["phone"]),
              "Wants start around %s; quote before %s; status %s; source %s" % (fmt_day(r["desired"]), fmt_day(r["expires"]), r["status"], r["source"]),
              "Labour: %d h, minimum crew %d, vehicle cargo class %d" % (job["hours"], job["crew"], job["cargo"])]
+    if cu.get("building"):
+        lines.insert(2, "Site: %s%s, %s district%s" % (cu["building"], " (floor %d)" % cu["floor"] if cu.get("floor") else "",
+                                                       cu.get("district", "?"), ", city centre (parking!)" if cu.get("centre") else ""))
+    if r.get("lead"):
+        ld = g.s["world"]["leads"].get(r["lead"])
+        lines.append(c("COMPETITIVE: the customer also asked other companies. Decision on %s - lowest good offer wins." % (
+            fmt_day(ld["deadline"]) if ld else "?"), "magenta"))
+    if r.get("rfq"):
+        lines.append(c("RFQ: another company asks you to quote as subcontractor. They decide when you quote.", "magenta"))
     prod = 0
     lead = 2
     if job["system"]:
@@ -830,7 +868,7 @@ def cmd_estimate(g, pid, comp, args, rest):
     if world.job_banned(g, r["job"]):
         probs.append("this job is BANNED by regulation")
     lines.append(("Requirements: " + c("OK", "green")) if not probs else c("Requirements missing: " + "; ".join(probs), "yellow"))
-    lines.append("Quote it: quote %s <price> start=<date> [model=<id>]" % r["id"])
+    lines.append("Quote it: quote %s <price> start=<date> [valid=<date>] [model=<id>]  - or build a calculation: calc new %s" % (r["id"], r["id"]))
     return "\n".join(lines)
 
 
@@ -840,6 +878,10 @@ def cmd_quote(g, pid, comp, args, rest):
     need(args, "Usage: quote <request> <price> [start=+10] [model=M12]")
     sub = args[0].lower()
     day = g.s["day"]
+    if sub in ("honour", "honor", "requote", "decline"):
+        need(len(args) >= 2, "Usage: quote %s <quote> [price]" % sub)
+        from .commands_bank import late_answer
+        return late_answer(g, comp, sub, args[1:])
     if sub in ("accept", "counter", "withdraw"):
         need(len(args) >= 2, "Usage: quote %s <quote> ..." % sub)
         q = find(comp["quotes"], args[1], "quote")
@@ -847,10 +889,7 @@ def cmd_quote(g, pid, comp, args, rest):
         cu = comp["customers"][req["customer"]]
         if sub == "accept":
             need(q["status"] == "countered", "There is no counter offer on %s" % q["id"])
-            q["price"] = q["counter"]
-            q["status"] = "accepted"
-            req["status"] = "won"
-            wo = co.create_workorder(g, comp, cu["id"], req["job"], q["model"], req["qty"], q["price"], q["start"], q["id"])
+            wo = co.accept_quote(g, comp, q, q["counter"])
             co.sent(g, comp, cu["email"], "Re: quote %s" % q["id"], "We accept your offer of %s." % money(q["price"]))
             return "Deal at %s. Work order %s created - plan it with 'plan %s'." % (money(q["price"]), wo["id"], wo["id"])
         if sub == "counter":
@@ -887,19 +926,23 @@ def cmd_quote(g, pid, comp, args, rest):
         lead = model["lead"]
     start = parse_day(kv.get("start", pos[1] if len(pos) > 1 else "+%d" % (lead + 3)), day)
     need(start >= day, "Start date is in the past")
-    qid = g.new_id("Q")
-    comp["quotes"][qid] = {"id": qid, "request": r["id"], "price": price, "start": start, "model": model_id,
-                           "status": "pending", "rounds": 0, "counter": None, "created": day,
-                           "respond": add_workdays(day, random.randint(1, 3))}
-    r["status"] = "quoted"
+    cl = next((x for x in comp["calcs"].values() if x["request"] == r["id"] and x["status"] == "draft"), None)
+    if not cl:
+        cl = calc.new_calc(g, comp, r, model_id)
+    cl["model"] = model_id
+    calc.rebuild(g, comp, cl)
+    cl["fixed_price"] = price
+    cl["start"] = start
+    if "valid" in kv:
+        cl["valid_until"] = parse_day(kv["valid"], day)
+        need(cl["valid_until"] > day, "valid-until must be in the future")
+    q = calc.send(g, comp, cl)
     cu = comp["customers"][r["customer"]]
-    co.sent(g, comp, cu["email"], "Quote %s for %s" % (qid, job["name"]),
-            "Dear %s,\n\nFor %s we quote %s, start %s.\n\n%s" % (cu["contact"], job["name"], money(price), fmt_day(start), comp["name"]))
     warn = ""
     if start < add_workdays(day, lead):
         warn = c("\nWarning: the product has a %d working day lead time - you may not make that start date." % lead, "yellow")
-    return "Quote %s sent to %s (%s): %s excl. VAT, start %s. Expect an answer by %s.%s" % (
-        qid, cu["name"], cu["email"], money(price), fmt_day(start), fmt_day(comp["quotes"][qid]["respond"]), warn)
+    return "Quote %s sent to %s (%s): %s excl. VAT, start %s, valid until %s (calculation %s).%s" % (
+        q["id"], cu["name"], cu["email"], money(q["price"]), fmt_day(start), fmt_day(q["valid_until"]), cl["id"], warn)
 
 
 @cmd("Requests & quotes", "quotes [all]")
@@ -908,13 +951,16 @@ def cmd_quotes(g, pid, comp, args, rest):
     show_all = args and args[0] == "all"
     rows = []
     for q in comp["quotes"].values():
-        if not show_all and q["status"] not in ("pending", "countered"):
+        if not show_all and q["status"] not in ("pending", "countered", "late", "requoted"):
             continue
         r = comp["requests"][q["request"]]
         cu = comp["customers"][r["customer"]]
         st = q["status"] + (" %s" % money(q["counter"]) if q["status"] == "countered" else "")
-        rows.append([q["id"], r["id"], cu["name"][:20], data.JOBS[r["job"]]["name"], money(q["price"]), fmt_day(q["start"])[4:], st])
-    return table(["ID", "Req", "Customer", "Job", "Price", "Start", "Status"], rows) if rows else "No open quotes."
+        if q["status"] == "late":
+            st = c("LATE - answer by %s" % fmt_day(q["late_deadline"])[4:], "yellow")
+        vu = fmt_day(q["valid_until"])[4:] if q.get("valid_until") is not None else "-"
+        rows.append([q["id"], r["id"], cu["name"][:20], data.JOBS[r["job"]]["name"], money(q["price"]), fmt_day(q["start"])[4:], vu, st])
+    return table(["ID", "Req", "Customer", "Job", "Price", "Start", "Valid until", "Status"], rows) if rows else "No open quotes."
 
 
 @cmd("Requests & quotes", "jobs")
@@ -1585,7 +1631,7 @@ def cmd_unlock(g, pid, comp, args, rest):
 
 
 # ======================================================================= FINANCE
-@cmd("Finance", "finance", aliases=("fin", "money", "bank"))
+@cmd("Finance", "finance", aliases=("fin", "money"))
 def cmd_finance(g, pid, comp, args, rest):
     """Cash, debts, receivables, monthly costs and recent transactions."""
     mc = co.monthly_costs(g, comp)
@@ -1593,7 +1639,9 @@ def cmd_finance(g, pid, comp, args, rest):
     dep = sum(d["amount"] for d in comp["deposits"].values())
     pay = sum(b["amount"] for b in comp["bills"].values() if b["status"] == "unpaid")
     lines = [header("Finance - %s" % comp["name"]),
-             "Cash: %s   Loan: %s (limit %s)" % (money(comp["cash"]), money(comp["loan"]), money(loan_limit(g, comp))),
+             "Cash: %s   Overdraft limit: %s   Loans: %s at %d loan(s) - see 'bank'" % (
+                 money(comp["cash"]), money(bank.state(comp)["overdraft"]), money(bank.debt(comp)),
+                 sum(1 for l in bank.state(comp)["loans"].values() if l["status"] == "active")),
              "Open invoices (receivable): %s   Payments to process: %s   Supplier bills: %s" % (money(rec), money(dep), money(pay)),
              "Monthly costs: %s (wages %s, vehicles %s, rent %s, interest %s)" % (
                  money(sum(mc.values())), money(mc["wages"]), money(mc["vehicles"]), money(mc["rent"]), money(mc["interest"])),
@@ -1602,10 +1650,6 @@ def cmd_finance(g, pid, comp, args, rest):
     for l in comp["ledger"][-15:]:
         lines.append("  %s  %12s  %s" % (fmt_day(l["day"])[4:], money(l["amount"]), l["text"]))
     return "\n".join(lines)
-
-
-def loan_limit(g, comp):
-    return max(0, round(30000 + co.valuation(g, comp) * 0.4 - comp["loan"], -3))
 
 
 @cmd("Finance", "payments", aliases=("receivables",))
@@ -1681,34 +1725,10 @@ def cmd_pay(g, pid, comp, args, rest):
             continue
         b["status"] = "paid"
         co.ledger(g, comp, -b["amount"], "Bill %s %s" % (b["id"], b["supplier"]))
+        b2b.bill_paid(g, comp, b)
         paid += b["amount"]
     need(paid, "Nothing paid (not enough cash?)")
     return "Paid %s." % money(paid)
-
-
-@cmd("Finance", "loan <amount>")
-def cmd_loan(g, pid, comp, args, rest):
-    """Borrow from the bank (0.6% interest per month)."""
-    need(args, "Usage: loan <amount>")
-    amt = to_amount(args[0])
-    lim = loan_limit(g, comp)
-    need(not taxes.overdue(comp, g.s["day"]), "The bank refuses: you have overdue tax debts.")
-    need(amt <= lim, "The bank refuses: your limit is %s" % money(lim))
-    comp["loan"] += amt
-    co.ledger(g, comp, amt, "Bank loan")
-    return "Loan of %s approved." % money(amt)
-
-
-@cmd("Finance", "repay <amount|all>")
-def cmd_repay(g, pid, comp, args, rest):
-    """Repay the bank loan."""
-    need(args, "Usage: repay <amount|all>")
-    amt = comp["loan"] if args[0] == "all" else to_amount(args[0])
-    amt = min(amt, comp["loan"])
-    need(amt > 0 and comp["cash"] >= amt, "Nothing to repay or not enough cash")
-    comp["loan"] -= amt
-    co.ledger(g, comp, -amt, "Loan repayment")
-    return "Repaid %s. Remaining loan %s." % (money(amt), money(comp["loan"]))
 
 
 # ======================================================================= GROUP
@@ -2023,3 +2043,4 @@ def cmd_say(g, pid, comp, args, rest):
 
 
 from . import commands_extra  # noqa: E402,F401  (registers contract, supplier, tax and staff commands)
+from . import commands_bank  # noqa: E402,F401  (bank, calculations, RFQs and maps)

@@ -1,7 +1,7 @@
 """Company state and the daily simulation of one company."""
 import random
 
-from . import data, world, taxes, contracts
+from . import data, world, taxes, contracts, geography, calc, bank, b2b
 from .util import (add_workdays, date_of, fmt_day, is_workday, money, person_name,
                    business_name, street, email_for, phone, domain_for, poisson, c)
 
@@ -62,11 +62,21 @@ def ensure(comp):
     comp.setdefault("supplier_contracts", {})
     comp.setdefault("purchase_log", [])
     taxes.state(comp)
+    bank.state(comp)
+    bank.sync(comp)
+    comp.setdefault("calcs", {})
+    comp.setdefault("rfqs", {})
     for e in comp["employees"].values():
         e.setdefault("slacking", 0)
         e.setdefault("perf", [])
         e.setdefault("warnings", 0)
         e.setdefault("leaving", None)
+    comp["hq"] = geography.migrate_city(comp["hq"])
+    for cu in comp["customers"].values():
+        if cu["city"] not in data.CITIES:
+            cu["city"] = geography.migrate_city(cu["city"])
+            loc = geography.random_address(cu["city"], cu["type"])
+            cu.update({k: loc[k] for k in ("street", "building", "floor", "district", "centre")})
     ev = comp.get("events", [])
     comp["events"] = [x if isinstance(x, dict) else {"day": 0, "text": x, "minor": False} for x in ev]
     return comp
@@ -113,6 +123,8 @@ def create_invoice(g, comp, customer_id, net, text, wo=None, contract=None):
     comp["invoices"][iid] = {"id": iid, "wo": wo or contract or "-", "customer": cu["id"], "amount": gross, "net": net,
                              "day": day, "due": day + term, "pay_day": max(day + 1, pay_day), "status": "sent", "reminders": 0}
     sent(g, comp, cu["email"], "Invoice %s" % iid, "%s: %s + VAT = %s, payable within %d days." % (text, money(net), money(gross), term))
+    if cu.get("company"):
+        b2b.invoice_company(g, comp, comp["invoices"][iid], cu["company"], net)
     return comp["invoices"][iid]
 
 
@@ -131,13 +143,19 @@ def sent(g, comp, to, subject, body):
         del comp["outbox"][:50]
 
 
-def add_customer(g, comp, name, ctype, city, contact=None, email=None, tel=None, addr=None, notes=""):
+def add_customer(g, comp, name, ctype, city, contact=None, email=None, tel=None, addr=None, notes="",
+                 building=None, floor=0):
     cust_id = g.new_id("CU")
+    loc = geography.random_address(city, ctype)
+    if addr:
+        loc = {"street": addr, "building": building or ("house" if ctype == "consumer" else "office"),
+               "floor": int(floor or 0), "district": "-", "centre": False}
     contact = contact or (name if ctype == "consumer" else person_name())
     if email is None:
         email = email_for(contact, domain_for(name) if ctype == "business" else None)
     cu = {"id": cust_id, "name": name, "type": ctype, "contact": contact, "email": email,
-          "phone": tel or phone(), "street": addr or street(), "city": city, "notes": notes,
+          "phone": tel or phone(), "street": loc["street"], "city": city, "notes": notes,
+          "building": loc["building"], "floor": loc["floor"], "district": loc["district"], "centre": loc["centre"],
           "created": g.s["day"], "last_call": -99, "jobs_done": 0, "satisfaction": None}
     comp["customers"][cust_id] = cu
     return cu
@@ -189,7 +207,7 @@ def monthly_costs(g, comp):
             spec = data.VEHICLES[v["type"]]
             veh += spec["monthly"] * (1 if spec["electric"] else vmult)
     rent = 800 + 120 * len(comp["employees"])
-    interest = comp["loan"] * 0.006
+    interest = sum(ln["principal"] * ln["rate"] / 1200.0 for ln in comp.get("bank", {}).get("loans", {}).values() if ln["status"] == "active")
     out = {"wages": round(wages), "vehicles": round(veh), "rent": rent, "interest": round(interest)}
     out["accountant"] = data.ACCOUNTANT_FEE if comp.get("tax", {}).get("accountant") else 0
     return out
@@ -199,6 +217,7 @@ def estimate_daily_hours(g, comp, wo, crew=None, day=None):
     crew = crew if crew is not None else [comp["employees"][e] for e in wo["crew"] if e in comp["employees"]]
     cust = comp["customers"].get(wo["customer"])
     travel = 2 * world.distance(comp["hq"], cust["city"]) / 60.0 if cust else 1
+    travel += geography.site_hours_lost(cust)
     return sum(max(0.5, HOURS_PER_DAY - travel) * productivity(e) for e in crew)
 
 
@@ -299,12 +318,14 @@ def new_request(g, comp, customer_id, job_id, source="incoming", model_id=None):
     return req
 
 
-def _pick_job(comp, ctype, g, fields):
+def _pick_job(comp, ctype, g, fields, cust=None):
     demand = world.reg_effect(g, "demand")
     banned = world.reg_effect(g, "ban")
     jobs, weights = [], []
     for jid, job in data.JOBS.items():
-        if job["field"] not in fields or jid in banned:
+        if job["field"] not in fields or jid in banned or job.get("maint"):
+            continue
+        if cust and cust.get("building") == "apartment" and job.get("roof"):
             continue
         w = job["w_cons"] if ctype == "consumer" else job["w_biz"]
         w *= demand.get(job["field"], 1.0)
@@ -330,9 +351,13 @@ def generate_requests(g, comp, day):
             cust = random.choice(existing)
         else:
             cust = random_customer(g, comp)
-        jid = _pick_job(comp, cust["type"], g, comp["fields"])
+            if cust["type"] == "business" and random.random() < 0.15:
+                cust = b2b.contractor_customer(g, comp)
+        jid = _pick_job(comp, cust["type"], g, comp["fields"], cust)
         if jid:
-            new_request(g, comp, cust["id"], jid)
+            req = new_request(g, comp, cust["id"], jid,
+                              source="subcontract request" if "Contractor" in cust.get("notes", "") else "incoming")
+            b2b.maybe_competitive(g, comp, req)
     # requests for branches this company cannot do yet: refer to sister companies
     if random.random() < 0.08:
         other = [f for f in data.FIELDS if f not in comp["fields"]]
@@ -356,6 +381,43 @@ def customer_budget(g, comp, req):
     fair = world.fair_price(g, req["job"], req["model"], req["qty"])
     tol = world.reg_effect(g, "tolerance").get(job["field"], 1.0)
     return fair * req["budget"] * (0.88 + comp["reputation"] / 400.0) * tol
+
+
+def quote_ratio(g, comp, q, price=None):
+    """How the price compares to what the customer wants to pay (<= 1 means acceptable)."""
+    req = comp["requests"][q["request"]]
+    ratio = (price or q["price"]) / customer_budget(g, comp, req)
+    late = q["start"] - req["desired"]
+    if late > 10:
+        ratio += 0.012 * (late - 10)
+    if q.get("followed_up"):
+        ratio -= 0.03
+    if req["model"] and q["model"] != req["model"]:
+        wished = g.s["world"]["products"].get(req["model"])
+        ratio += 0.05 if wished and wished["status"] == "active" else -0.03
+    return ratio
+
+
+def accept_quote(g, comp, q, price=None, note="accepted"):
+    """The customer accepts: the quote becomes a work order."""
+    req = comp["requests"][q["request"]]
+    cust = comp["customers"][req["customer"]]
+    if price:
+        q["price"] = price
+    q["status"] = "accepted"
+    req["status"] = "won"
+    lead = 2
+    m = g.s["world"]["products"].get(q["model"]) if q["model"] else None
+    if m:
+        lead = m["lead"]
+    promised = max(q["start"], add_workdays(g.s["day"], lead + 2))
+    wo = create_workorder(g, comp, cust["id"], req["job"], q["model"], req["qty"], q["price"], promised, q["id"])
+    if req.get("rfq"):
+        wo["rfq_from"] = req["rfq"]
+    calc = comp.get("calcs", {}).get(q.get("calc"))
+    if calc:
+        calc["wo"] = wo["id"]
+    return wo
 
 
 def evaluate_quote(g, comp, q, day):
@@ -382,9 +444,7 @@ def evaluate_quote(g, comp, q, day):
         mail(g, comp, who, "Re: quote %s" % q["id"], "Thank you for your quote. We have decided to go with another company.\n\n%s" % cust["contact"], ref=q["id"])
         return "refused (went with a competitor)"
     if ratio <= 1.0:
-        q["status"] = "accepted"
-        req["status"] = "won"
-        wo = create_workorder(g, comp, cust["id"], req["job"], q["model"], req["qty"], q["price"], q["start"], q["id"])
+        wo = accept_quote(g, comp, q)
         mail(g, comp, who, "Re: quote %s - accepted" % q["id"],
              "Great, we accept your quote of %s. We look forward to the installation, planned around %s.\n"
              "Please let us know the exact date.\n\n%s" % (money(price), fmt_day(q["start"]), cust["contact"]), ref=wo["id"])
@@ -559,6 +619,8 @@ def complete_workorder(g, comp, wo, crew, day):
              "We are very happy with the new installation. Could you offer us a %s maintenance contract? "
              "(contract offer %s %s <monthly fee> visits=2 - around %s per month seems normal)" % (
                  data.FIELDS[field]["name"], cust["id"], field, money(fee)))
+    if wo.get("rfq_from"):
+        b2b.remote_completed(g, comp, wo, sat)
     if wo.get("subcontract_from"):
         parent = g.s["companies"].get(wo["subcontract_from"])
         if parent:
@@ -648,10 +710,7 @@ def company_day(g, comp, day):
     if wd:
         process_work(g, comp, day)
     # quote responses
-    for q in comp["quotes"].values():
-        if q["status"] == "pending" and day >= q["respond"]:
-            res = evaluate_quote(g, comp, q, day)
-            g.company_event(comp, "QUOTE %s %s." % (q["id"], res))
+    calc.quotes_daily(g, comp, day)
     # candidate responses
     for cand in list(comp["candidates"].values()):
         off = cand.get("offer")
@@ -692,6 +751,7 @@ def company_day(g, comp, day):
         if office and day >= b["due"] - 2 and comp["cash"] >= b["amount"]:
             b["status"] = "paid"
             ledger(g, comp, -b["amount"], "Bill %s %s" % (b["id"], b["supplier"]))
+            b2b.bill_paid(g, comp, b)
             g.company_event(comp, "Office staff paid bill %s (%s)." % (b["id"], money(b["amount"])))
         elif day > b["due"] and (day - b["due"]) % 7 == 0:
             fee = round(b["amount"] * 0.015, 2)
@@ -702,8 +762,8 @@ def company_day(g, comp, day):
     if date_of(day).day == 1:
         mc = monthly_costs(g, comp)
         for k, v in mc.items():
-            if not v:
-                continue
+            if not v or k == "interest":
+                continue     # loan installments are collected by the bank
             if k == "wages":
                 # employees get their net wage now; the withheld wage tax goes to the tax office
                 ledger(g, comp, -v * (1 - data.PAYROLL_TAX_RATE), "Net wages")
@@ -715,7 +775,7 @@ def company_day(g, comp, day):
             money(sum(mc.values())), money(mc["wages"]), money(mc["wages"] * data.PAYROLL_TAX_RATE), money(mc["vehicles"]),
             money(mc["rent"]), money(mc["interest"]), ", accountant %s" % money(mc["accountant"]) if mc["accountant"] else ""))
         if comp["cash"] < 0:
-            interest = -comp["cash"] * 0.02
+            interest = -comp["cash"] * (bank.base_rate(g) + 8) / 1200.0
             ledger(g, comp, -interest, "Overdraft interest", pl="cost")
             g.company_event(comp, c("OVERDRAWN", "red", "b") + " Your account is negative; overdraft interest %s." % money(interest))
     # morale and job market once a week
@@ -752,6 +812,8 @@ def company_day(g, comp, day):
                 if random.random() < chance:
                     e["slacking"] = random.randint(5, 20)
         refresh_candidates(g, comp)
+    b2b.company_day(g, comp, day)
+    bank.company_day(g, comp, day)    # last: may declare the company bankrupt
 
 
 def remove_employee(comp, e):

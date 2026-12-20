@@ -21,12 +21,28 @@ Saved games are kept outside the program folder and are only deleted if you say 
 ## What's in the game
 
 - **Requests & quotes**: customers (consumers and businesses) e-mail quote requests. Make an `estimate`, send a `quote`; customers accept, haggle (counter offers) or refuse. You can `refuse` requests too.
+- **Calculations**: `calc new R1` builds the costing behind a quote, much like planning a work order:
+  - Lines for labour, travel, products, materials and site access, plus your own extra lines.
+  - You set the labour rate, markup, discount or a fixed price, the start date and how long the price stays valid.
+  - `calcs` shows every calculation with its send-by and valid-until dates, and a checklist warns you about problems.
+  - Miss the date and the request is gone.
+  - Some customers answer after your price expired and still want it. Then you `calc honour`, `calc requote` or `calc decline`.
+- **Companies asking companies for quotes**:
+  - Some customers ask several companies, including the other players, for a quote. The lowest good offer wins.
+  - You can ask outside contractors or other players' companies to quote for your work orders (`rfq`) and subcontract the work to them.
+  - Contractors also ask you to quote for their jobs.
+- **Bank & loans**:
+  - The central bank rate moves every six weeks, so loans taken at different moments have different interest rates.
+  - Choose a variable rate or fix it for 1, 3 or 5 years. The rate also depends on your credit rating (A–E).
+  - Missed installments and staying over your overdraft limit lead to a bankruptcy hearing.
+  - Call the bank (`bank talk`) to postpone the hearing, pause payments, raise your overdraft or restructure your debt.
+- **The Republic of Kaldoria**: a made-up country with 16 cities. Each city has districts, streets, houses, apartment blocks, offices and industrial estates (`map`, `map <city>`). Customers live at real addresses in it. High floors and city-centre parking take extra time on site.
 - **Work orders & planning**: accepted quotes become work orders. `order` the materials, `assign` a crew, pick a `vehicle`, `schedule` the date, `notify` the customer and `brief` the crew. Check the `plan` and the `calendar`.
 - **Real lead times**: products take 2–42 working days to arrive, vehicles 3–14 weeks, courses start on Mondays, new hires have a notice period, and suppliers are sometimes late.
 - **Contacts**: an inbox and outbox, e-mail templates, phone calls to customers and workers, cold calling (`prospect`), `advertise`, and your own customer records with addresses and contact details (`customer add`).
 - **Purchasing**: tools, equipment, vehicles (buy or rent) and products for stock.
 - **Staff**: a job market, wage negotiations, training and certificates, promotions and morale.
-- **Money**: invoices, received payments to process, supplier bills, late fees, credit hold and bank loans.
+- **Money**: invoices, received payments to process, supplier bills, late fees and credit hold.
 - **Technical branches**: Electrical → Solar → Energy storage, EV charging; Plumbing → HVAC → Heat pumps; Networking → Security → Smart buildings.
 - **A changing world**: regulations come into force and get reverted again (gas boiler ban, subsidies, F-gas rules, low-emission zones…). New product generations come out and older ones are discontinued.
 - **Contracts** (all end one month after notice):

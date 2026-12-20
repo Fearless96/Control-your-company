@@ -208,14 +208,26 @@ REGULATIONS = {
 }
 
 # --------------------------------------------------------------- geography
+# The made-up Republic of Kaldoria. Coordinates are in km; see geography.py
+# for districts, streets and buildings.
+COUNTRY = "Republic of Kaldoria"
 CITIES = {
-    "Amsterdam": (121, 487), "Rotterdam": (92, 437), "Den Haag": (81, 455), "Utrecht": (136, 455),
-    "Eindhoven": (161, 383), "Groningen": (233, 582), "Tilburg": (133, 397), "Almere": (143, 485),
-    "Breda": (112, 400), "Nijmegen": (187, 428), "Apeldoorn": (194, 469), "Haarlem": (104, 488),
-    "Arnhem": (190, 444), "Amersfoort": (155, 463), "Zwolle": (203, 502), "Leiden": (93, 464),
-    "Maastricht": (176, 318), "Dordrecht": (105, 424), "Ede": (174, 449), "Delft": (85, 447),
+    "Port Avelin": (60, 40), "Merrowfield": (130, 60), "Northpine": (165, 18), "Westmarch": (18, 75),
+    "Ironvale": (232, 58), "Dunhaven": (42, 112), "Brightwater": (112, 128), "Oakmere": (182, 108),
+    "Riverton": (72, 165), "Stonebridge": (150, 178), "Highcrest": (214, 168), "Kestrel Bay": (24, 192),
+    "Ashford": (96, 212), "Greywick": (202, 232), "Elmsworth": (138, 252), "Saltmere": (52, 250),
 }
-LEZ_CITIES = ["Amsterdam", "Rotterdam", "Den Haag", "Utrecht"]
+CITY_SIZE = {"Port Avelin": 5, "Merrowfield": 4, "Brightwater": 4, "Stonebridge": 4, "Dunhaven": 3, "Oakmere": 3,
+             "Riverton": 3, "Highcrest": 3, "Ashford": 3, "Ironvale": 2, "Northpine": 2, "Westmarch": 2,
+             "Kestrel Bay": 2, "Greywick": 2, "Elmsworth": 2, "Saltmere": 2}
+LEZ_CITIES = ["Port Avelin", "Merrowfield", "Brightwater", "Stonebridge"]
+DEFAULT_CITY = "Brightwater"
+# saves from version 1.0/1.1 used real cities; they are moved to Kaldoria
+OLD_CITIES = {"Amsterdam": "Port Avelin", "Rotterdam": "Merrowfield", "Den Haag": "Brightwater", "Utrecht": "Brightwater",
+              "Eindhoven": "Stonebridge", "Groningen": "Northpine", "Tilburg": "Riverton", "Almere": "Westmarch",
+              "Breda": "Ashford", "Nijmegen": "Highcrest", "Apeldoorn": "Oakmere", "Haarlem": "Dunhaven",
+              "Arnhem": "Ironvale", "Amersfoort": "Oakmere", "Zwolle": "Greywick", "Leiden": "Kestrel Bay",
+              "Maastricht": "Elmsworth", "Dordrecht": "Saltmere", "Ede": "Riverton", "Delft": "Dunhaven"}
 
 HOURLY_MARKET_RATE = 65
 WAGES = {"technician": 3400, "apprentice": 2100, "office": 2900}

@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(ROOT, "game"))
 os.environ["XDG_DATA_HOME"] = tempfile.mkdtemp()
 os.environ["APPDATA"] = os.environ["XDG_DATA_HOME"]
 
-from cyc import engine, world, data, net, storage, VERSION  # noqa: E402
+from cyc import engine, world, data, net, storage, bank, b2b, geography, VERSION  # noqa: E402
 from cyc.engine import Game, COMMANDS  # noqa: E402
 from cyc.util import strip  # noqa: E402
 
@@ -30,6 +30,16 @@ def bot_day(g, pid):
     comp = g.active(pid)
     if comp["deposits"]:
         run(g, pid, "process")
+    b = bank.state(comp)
+    if comp["cash"] < -3000:
+        grade, offs, limit = bank.offers(g, comp)
+        if limit >= 1000:
+            run(g, pid, "loan %d fixed5" % min(limit, -comp["cash"] + 15000))
+        elif b["hearing"] is not None:
+            run(g, pid, "bank talk postpone")
+            run(g, pid, "bank talk restructure")
+        else:
+            run(g, pid, "bank talk overdraft")
     if any(b["status"] == "unpaid" for b in comp["bills"].values()) and comp["cash"] > 0:
         run(g, pid, "pay all")
     for w in comp["workorders"].values():
@@ -56,6 +66,12 @@ def bot_day(g, pid):
         if q["status"] == "countered":
             run(g, pid, random.choice(["quote accept %s", "quote counter %s 99999", "quote withdraw %s"]) % q["id"]
                 if random.random() < 0.3 else "quote accept %s" % q["id"])
+        if q["status"] == "late":
+            act = random.choice(["calc honour %s", "quote honour %s", "calc decline %s", "calc requote %s 99999"])
+            run(g, pid, act % (q.get("calc") or q["id"]))
+    for rq in list(comp["rfqs"].values()):
+        if rq["status"] == "quoted":
+            run(g, pid, "rfq accept %s" % rq["id"])
     techs = [e["id"] for e in comp["employees"].values() if e["role"] != "office" and e["status"] == "active"]
     vans = list(comp["vehicles"])
     for w in list(comp["workorders"].values()):
@@ -119,7 +135,8 @@ EXTRA = ["status", "inbox", "read all", "outbox", "customers", "requests all", "
          "assets", "staff", "jobmarket", "courses", "fields", "finance", "payments", "invoices", "bills",
          "companies", "market", "offers", "news 5", "regs", "tenders", "leaderboard", "players", "help", "guide",
          "help quote", "help finance", "time", "prospect", "advertise 300", "vacancy", "say hello",
-         "contracts all", "suppliers", "taxes", "help taxes", "help contracts"]
+         "contracts all", "suppliers", "taxes", "help taxes", "help contracts",
+         "map", "map Port Avelin", "map kestrel", "bank", "calcs", "calcs all", "rfqs all", "rfq list", "help calc", "help bank"]
 
 
 class SinglePlayer(unittest.TestCase):
@@ -128,7 +145,7 @@ class SinglePlayer(unittest.TestCase):
         g = Game(mode="single")
         pid = g.add_player("Tester")
         g.connected = {pid}
-        g.create_company_for(pid, "Test Techniek", "electrical", "Utrecht")
+        g.create_company_for(pid, "Test Techniek", "electrical", "Brightwater")
         comp = g.active(pid)
         tech, appr = list(comp["employees"])
         for day in range(420):
@@ -143,12 +160,42 @@ class SinglePlayer(unittest.TestCase):
                     run(g, pid, "call %s" % e)
                 run(g, pid, "msg staff good work everyone")
             if day == 20:
-                run(g, pid, 'customer add name="Jan de Vries" type=consumer city=Utrecht street="Kerkstraat 4" email=jan@example.nl phone=0612345678')
+                run(g, pid, 'customer add name="Jan de Vries" type=consumer city=Brightwater street="Kerkstraat 4" email=jan@example.nl phone=0612345678')
                 run(g, pid, "customer edit %s notes=VIP" % list(comp["customers"])[-1])
                 run(g, pid, "request add %s elec_sockets" % list(comp["customers"])[-1])
                 run(g, pid, "rent large_van 10")
                 run(g, pid, "train %s cert_electrical" % appr)
-                run(g, pid, "loan 20000")
+                run(g, pid, "loan 20000 fixed3")
+                out = run(g, pid, "loan 5000")
+                self.assertIn("approved", out)
+                run(g, pid, "bank")
+                run(g, pid, "bank talk overdraft")
+                run(g, pid, "bank talk holiday")
+                ln = list(bank.state(comp)["loans"])[-1]
+                run(g, pid, "repay %s 1000" % ln)
+                run(g, pid, "map")
+                run(g, pid, "map %s" % comp["hq"])
+            if day in (22, 80, 160):
+                r = next((r for r in comp["requests"].values() if r["status"] == "open"), None)
+                if r:
+                    out = run(g, pid, "calc new %s" % r["id"])
+                    ca = out.split()[1]
+                    run(g, pid, 'calc line %s add "Crane hire" 1 250' % ca)
+                    run(g, pid, "calc rate %s 70" % ca)
+                    run(g, pid, "calc markup %s 30" % ca)
+                    run(g, pid, "calc discount %s 5" % ca)
+                    run(g, pid, "calc line %s set 1 qty 9" % ca)
+                    run(g, pid, "calc line %s del 3" % ca)
+                    run(g, pid, "calc valid %s +3" % ca)
+                    run(g, pid, "calc %s" % ca)
+                    run(g, pid, "calc send %s" % ca)
+                w = next((w for w in comp["workorders"].values() if w["status"] == "planning"), None)
+                if w:
+                    f = data.JOBS[w["job"]]["field"]
+                    sub = next((s for s in b2b.contractors(g).values() if f in s["fields"]), None)
+                    if sub:
+                        out = run(g, pid, "rfq %s %s" % (w["id"], sub["id"]))
+                        self.assertIn("RFQ", out)
             if day == 60:
                 cand = next(iter(comp["candidates"]), None)
                 if cand:
@@ -158,7 +205,7 @@ class SinglePlayer(unittest.TestCase):
                 run(g, pid, "unlock solar")
                 run(g, pid, "promote %s" % appr)
             if day == 150 and comp["cash"] > 40000:
-                run(g, pid, "found Sol BV | solar | Utrecht | 10000")
+                run(g, pid, "found Sol BV | solar | Brightwater | 10000")
             if day == 30:
                 cu = list(comp["customers"])[0]
                 run(g, pid, "contract offer %s electrical 60 visits=2" % cu)
@@ -209,11 +256,87 @@ class SinglePlayer(unittest.TestCase):
         g2 = Game(storage.load_game("unit"))
         self.assertEqual(g2.s["day"], g.s["day"])
 
+    def test_bank_bankruptcy_and_postpone(self):
+        random.seed(3)
+        g = Game(mode="single")
+        pid = g.add_player("Broke")
+        g.connected = {pid}
+        g.create_company_for(pid, "Broke BV", "plumbing", "Saltmere")
+        comp = g.active(pid)
+        cid = comp["id"]
+        comp["cash"] = -60000
+        b = bank.state(comp)
+        for _ in range(30):
+            run(g, pid, "end")
+            comp["cash"] = min(comp["cash"], -60000)
+            if b["hearing"] is not None:
+                break
+        self.assertIsNotNone(b["hearing"], "a hearing is scheduled when deep in the red")
+        hearing = b["hearing"]
+        for _ in range(5):
+            b["talks"] = {}
+            out = run(g, pid, "bank talk postpone")
+            if "moves to" in out:
+                break
+        out = run(g, pid, "bank talk restructure")
+        while g.s["day"] <= max(hearing, b["hearing"] or 0) and cid in g.s["companies"]:
+            run(g, pid, "end")
+        if comp["cash"] < -b["overdraft"]:
+            self.assertNotIn(cid, g.s["companies"], "bankrupt company is removed")
+            self.assertTrue(g.s["players"][pid]["companies"], "player gets a fresh start")
+        run(g, pid, "status")
+
+    def test_interest_rate_moves_and_old_save(self):
+        g = Game(mode="single")
+        pid = g.add_player("R")
+        g.connected = {pid}
+        g.create_company_for(pid, "Rate BV", "electrical", "Brightwater")
+        comp = g.active(pid)
+        run(g, pid, "loan 10000 variable")
+        ln = next(iter(bank.state(comp)["loans"].values()))
+        rates = set()
+        for _ in range(200):
+            g.advance(1)
+            rates.add(bank.base_rate(g))
+        self.assertGreater(len(rates), 1, "the central bank moves its rate")
+        self.assertAlmostEqual(ln["rate"], round(bank.base_rate(g) + ln["margin"], 2))
+        self.assertLess(ln["principal"], 10000, "installments are paid")
+        # a v1.1 save: Dutch cities and a single loan
+        s = g.s
+        comp2 = dict(comp)
+        comp2.pop("bank")
+        comp2["loan"] = 15000
+        comp2["hq"] = "Utrecht"
+        for cu in comp2["customers"].values():
+            cu["city"] = "Rotterdam"
+            for k in ("building", "floor", "district", "centre"):
+                cu.pop(k, None)
+        comp2.pop("calcs")
+        comp2.pop("rfqs")
+        s["companies"][comp["id"]] = comp2
+        g2 = Game(s)
+        c2 = g2.s["companies"][comp["id"]]
+        self.assertEqual(c2["hq"], "Brightwater")
+        self.assertIn(next(iter(c2["customers"].values()))["city"], data.CITIES)
+        self.assertEqual(bank.debt(c2), 15000)
+        g2.advance(40)
+        run(g2, pid, "status")
+        run(g2, pid, "bank")
+
+    def test_maps(self):
+        m = geography.country_map()
+        self.assertIn("Kaldoria", m)
+        for city in data.CITIES:
+            cm = geography.city_map(city)
+            self.assertIn(city, cm)
+        addr = geography.random_address("Port Avelin", "consumer")
+        self.assertIn(addr["building"], ("house", "apartment"))
+
     def test_every_command_handles_bad_input(self):
         g = Game(mode="single")
         pid = g.add_player("Fuzz")
         g.connected = {pid}
-        g.create_company_for(pid, "Fuzz BV", "plumbing", "Breda")
+        g.create_company_for(pid, "Fuzz BV", "plumbing", "Ashford")
         for name in COMMANDS:
             for args in ("", " X999", " X999 abc", " 1 2 3", " all"):
                 if name in ("wait", "end"):
@@ -254,7 +377,7 @@ class Multiplayer(unittest.TestCase):
         for i, n in enumerate(["alice", "bob", "carol", "dave"]):
             clients[n] = connect(n)
             read_welcome(clients[n])
-            out, _ = cmd(clients[n], "newcompany %s Tech | %s | Utrecht" % (n.title(), data.ROOT_FIELDS[i % 3]))
+            out, _ = cmd(clients[n], "newcompany %s Tech | %s | Brightwater" % (n.title(), data.ROOT_FIELDS[i % 3]))
             self.assertIn("Welcome", out)
         # a fifth player is refused
         extra = connect("eve")
@@ -290,6 +413,31 @@ class Multiplayer(unittest.TestCase):
         for n in ["alice", "bob", "carol", "dave"]:
             cmd(clients[n], "jump")
         self.assertGreater(g.s["day"], day)
+        # cross-company RFQ: carol asks dave (same field) to quote for a work order
+        carol, dave = g.active("carol"), g.active("dave")
+        if carol["fields"][0] not in dave["fields"]:
+            dave["fields"].append(carol["fields"][0])
+        cu = next(iter(carol["customers"]))
+        job = next(j for j, x in data.JOBS.items() if x["field"] == carol["fields"][0] and not x.get("maint") and not x["system"])
+        wo = engine.co.create_workorder(g, carol, cu, job, None, 1, 2000, g.s["day"] + 20, None)
+        out, _ = cmd(clients["carol"], "rfq %s %s" % (wo["id"], dave["id"]))
+        self.assertIn("RFQ", out)
+        rfq_id = out.split()[3]
+        r = next(r for r in dave["requests"].values() if r.get("rfq"))
+        out, _ = cmd(clients["dave"], "quote %s 1500" % r["id"])
+        self.assertIn("sent", out)
+        self.assertEqual(carol["rfqs"][rfq_id]["status"], "quoted")
+        out, _ = cmd(clients["carol"], "rfq accept %s" % rfq_id)
+        self.assertIn("Subcontracted", out)
+        self.assertEqual(wo["status"], "subcontracted")
+        twv = g.s["companies"][dave["id"]]["workorders"][wo["sub"]["remote"][1]]
+        engine.co.complete_workorder(g, dave, twv, [{"skill": 4}], g.s["day"])
+        self.assertIn(wo["status"], ("completed", "invoiced"))
+        out, _ = cmd(clients["dave"], "invoice %s" % twv["id"])
+        bill = next(b for b in carol["bills"].values() if b.get("remote_invoice"))
+        carol["cash"] += 10000
+        cmd(clients["carol"], "pay %s" % bill["id"])
+        self.assertTrue(dave["deposits"], "payment arrives at the subcontractor")
         out, notes = cmd(clients["carol"], "say hi all")
         out, _ = cmd(clients["alice"], "/force")
         self.assertIn("advance", out)
