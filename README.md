@@ -62,6 +62,7 @@ The window uses Edge or Chrome in app mode if they are installed, otherwise your
 - **Apprentices with a technician**: `pair <apprentice> <technician>` makes the apprentice come along whenever you plan that technician, and they learn twice as fast next to their own technician. `assign WO1 +E3` adds someone to a crew without replacing it. On the planning board, drop a job on an apprentice to add them to the crew.
 - **Staff**: a job market, wage negotiations, training and certificates, promotions and morale.
 - **Money**: invoices, received payments to process, supplier bills, late fees and credit hold.
+- **Debt collection**: some customers pay late or ignore your reminders (`remind`, at most one a day). When an invoice is more than 7 days overdue and the customer ignored 3 reminders (2 days to react to each), hand it to the debt collector (`collect <INV>`, or the *Debt collector* button under Finance). It costs a EUR 45 file fee and 10% of what is recovered. The customer pays in full, pays part, or the invoice is written off as a bad debt, and they are marked as a bad payer.
 - **Technical branches**: Electrical → Solar → Energy storage, EV charging; Plumbing → HVAC → Heat pumps; Networking → Security → Smart buildings.
 - **A changing world**: regulations come into force and get reverted again (gas boiler ban, subsidies, F-gas rules, low-emission zones…). New product generations come out and older ones are discontinued.
 - **Contracts** (all end one month after notice):

@@ -623,7 +623,7 @@ route(/^\/contracts$/, () => {
 // ================================================================ FINANCE
 route(/^\/finance$/, () => {
   const c = co();
-  const rec = vals(c.invoices).filter((i) => i.status === 'sent');
+  const rec = vals(c.invoices).filter((i) => i.status === 'sent' || i.status === 'collector');
   const bills = vals(c.bills).filter((b) => b.status === 'unpaid');
   const mc = c._monthly;
   const pc = page('Finance', `${Object.keys(c.deposits).length ? `<button class="btn primary" data-run="process all">Process ${Object.keys(c.deposits).length} payment(s)</button>` : ''}${bills.length ? `<button class="btn" data-run="pay all">Pay all bills</button>` : ''}`);
@@ -632,7 +632,12 @@ route(/^\/finance$/, () => {
       <div class="kpi ${c._credit_hold ? 'bad' : ''}"><div class="v">${money(bills.reduce((a, b) => a + b.amount, 0))}</div><div class="l">Bills to pay (${bills.length})</div>${c._credit_hold ? '<div class="s t-red">Credit hold: suppliers stop delivering</div>' : ''}</div>
       <div class="kpi"><div class="v">${money(Object.values(mc).reduce((a, b) => a + b, 0))}</div><div class="l">Monthly costs</div><div class="s">wages ${money(mc.wages)} · vehicles ${money(mc.vehicles)} · rent ${money(mc.rent)} · interest ${money(mc.interest)}</div></div></div>
     ${Object.keys(c.deposits).length ? `<div class="panel"><h2>Received payments to process</h2>${table(['Payment', 'Invoice', 'Amount', 'Received'], vals(c.deposits).map((d) => tr([d.id, d.invoice, { r: money(d.amount) }, esc(fmtDay(d.day))])))}</div>` : ''}
-    <div class="grid2"><div class="panel"><h2>Open invoices</h2>${table(['Invoice', 'Customer', 'Amount', 'Due', 'Reminders', ''], sortBy(rec, (i) => i.due).map((i) => tr([i.id, esc(cust(i.customer).name), { r: money(i.amount) }, S.day > i.due ? `<b class="t-red">${esc(fmtDay(i.due))}</b>` : esc(fmtDay(i.due)), i.reminders, S.day >= i.due - 2 ? `<button class="btn sm" data-run="remind ${i.id}">Remind</button>` : ''])), { empty: 'No open invoices.' })}</div>
+    <div class="grid2"><div class="panel"><h2>Open invoices</h2>${table(['Invoice', 'Customer', 'Amount', 'Due', 'Reminders', ''], sortBy(rec, (i) => i.due).map((i) => tr([i.id, esc(cust(i.customer).name) + (cust(i.customer).bad_payer ? ' <span class="badge missed" title="Has been with the debt collector before">bad payer</span>' : ''), { r: money(i.amount) },
+      S.day > i.due ? `<b class="t-red">${esc(fmtDay(i.due))}</b><br><span class="small t-red">${S.day - i.due} days overdue</span>` : esc(fmtDay(i.due)),
+      { r: i.reminders ? `${i.reminders}${i._ignored ? `<br><span class="small t-red">${i._ignored} ignored</span>` : ''}` : '0' },
+      i.status === 'collector' ? `<span class="badge warning" title="Expected news around ${esc(fmtDay(i.collector.outcome_day))}">with debt collector</span>`
+        : (S.day >= i.due - 2 ? `<button class="btn sm" data-run="remind ${i.id}">Remind</button> ` : '') + (S.day > i.due ? `<button class="btn sm ${(i._collect || []).length ? '' : 'danger'}" ${(i._collect || []).length ? `disabled title="${esc('Not yet: ' + i._collect.join('; '))}"` : ''} data-run="collect ${i.id}" data-confirm="Hand ${i.id} (${money(i.amount)}) to the debt collector? File fee €45, they keep 10% of what they recover. The customer will not be happy.">Debt collector</button>` : '')])), { empty: 'No open invoices.' })}
+      <p class="small muted">You can send the debt collector when an invoice is more than 7 days overdue and the customer ignored 3 reminders (they get 2 days to react to each one).</p></div>
     <div class="panel"><h2>Bills</h2>${table(['Bill', 'From', 'For', 'Amount', 'Due', ''], sortBy(bills, (b) => b.due).map((b) => tr([b.id, esc(b.supplier), esc(b.po || ''), { r: money(b.amount) }, S.day > b.due ? `<b class="t-red">${esc(fmtDay(b.due))}</b>` : esc(fmtDay(b.due)), `<button class="btn sm" data-run="pay ${b.id}">Pay</button>`])), { empty: 'No unpaid bills.' })}</div></div>
     <div class="panel"><h2>Transactions</h2>${table(['Date', 'Amount', 'Description'], c.ledger.slice().reverse().slice(0, 60).map((l) => tr([esc(fmtDay(l.day)), { r: `<span class="${l.amount < 0 ? 't-red' : 't-green'}">${money2(l.amount)}</span>` }, esc(l.text)])))}</div>`;
 });

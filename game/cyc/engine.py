@@ -1766,13 +1766,17 @@ def cmd_payments(g, pid, comp, args, rest):
     out.append(table(["Id", "Invoice", "Amount", "Received"], [[d["id"], d["invoice"], money(d["amount"]), fmt_day(d["day"])[4:]] for d in comp["deposits"].values()])
                if comp["deposits"] else "none")
     out.append(header("Open invoices"))
+    from . import commands_collect
     rows = []
     for i in comp["invoices"].values():
         if i["status"] == "sent":
             late = g.s["day"] > i["due"]
             rows.append([i["id"], comp["customers"][i["customer"]]["name"][:22], money(i["amount"]),
-                         c(fmt_day(i["due"])[4:], "red") if late else fmt_day(i["due"])[4:], i["reminders"]])
-    out.append(table(["Invoice", "Customer", "Amount", "Due", "Reminders"], rows) if rows else "none")
+                         c(fmt_day(i["due"])[4:], "red") if late else fmt_day(i["due"])[4:], i["reminders"],
+                         c("collect %s" % i["id"], "red") if not commands_collect.why_not(g, i) else ""])
+        elif i["status"] == "collector":
+            rows.append([i["id"], comp["customers"][i["customer"]]["name"][:22], money(i["amount"]), fmt_day(i["due"])[4:], i["reminders"], "with debt collector"])
+    out.append(table(["Invoice", "Customer", "Amount", "Due", "Reminders", ""], rows) if rows else "none")
     return "\n".join(out)
 
 
@@ -1805,10 +1809,18 @@ def cmd_remind(g, pid, comp, args, rest):
     i = find(comp["invoices"], args[0], "invoice")
     need(i["status"] == "sent", "Invoice is %s" % i["status"])
     need(g.s["day"] >= i["due"] - 2, "The invoice is not due yet (%s)" % fmt_day(i["due"]))
+    days = i.setdefault("reminder_days", [])
+    need(not days or days[-1] != g.s["day"], "You already sent a reminder for %s today" % i["id"])
     i["reminders"] += 1
-    i["pay_day"] = min(i["pay_day"], add_workdays(g.s["day"], random.randint(2, 6 + 3 * i["reminders"])))
+    days.append(g.s["day"])
+    if i["reminders"] > i.get("ignores", 0):          # this reminder works
+        i["pay_day"] = min(i["pay_day"], add_workdays(g.s["day"], random.randint(2, 6 + 3 * min(3, i["reminders"]))))
     cu = comp["customers"][i["customer"]]
     co.sent(g, comp, cu["email"], "Reminder invoice %s" % i["id"], "Our invoice of %s was due %s. Please pay." % (money(i["amount"]), fmt_day(i["due"])))
+    from . import commands_collect
+    if not commands_collect.why_not(g, i):
+        return "Reminder sent to %s. This customer has ignored %d reminders: you can send the debt collector ('collect %s')." % (
+            cu["email"], commands_collect.ignored(i, g.s["day"]), i["id"])
     return "Reminder sent to %s." % cu["email"]
 
 
@@ -2153,3 +2165,4 @@ from . import commands_extra  # noqa: E402,F401  (registers contract, supplier, 
 from . import commands_bank  # noqa: E402,F401  (bank, calculations, RFQs and maps)
 from . import commands_stock  # noqa: E402,F401  (stock room and apprentice pairing)
 from . import commands_rental  # noqa: E402,F401  (renting vans and equipment for a period)
+from . import commands_collect  # noqa: E402,F401  (debt collection)

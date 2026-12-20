@@ -28,6 +28,11 @@ def run(g, pid, line):
 
 def bot_day(g, pid):
     comp = g.active(pid)
+    for inv in list(comp["invoices"].values()):
+        if inv["status"] == "sent" and g.s["day"] > inv["due"] and (not inv.get("reminder_days") or g.s["day"] - inv["reminder_days"][-1] >= 3):
+            out = run(g, pid, "remind %s" % inv["id"])
+            if "debt collector" in out:
+                run(g, pid, "collect %s" % inv["id"])
     if comp["deposits"]:
         run(g, pid, "process")
     b = bank.state(comp)
@@ -607,6 +612,68 @@ class StockAndApprentices(unittest.TestCase):
         self.assertFalse(company.missed_open(w, g.s["day"]), "replanning deals with it")
         self.assertNotIn("MISSED x", run(g, pid, "wo"))
         self.assertTrue(w["missed"], "the history stays")
+
+
+class DebtCollection(unittest.TestCase):
+    def test_debt_collector(self):
+        random.seed(5)
+        g = Game(mode="single")
+        pid = g.add_player("D")
+        g.connected = {pid}
+        g.create_company_for(pid, "Debt BV", "electrical", "Brightwater")
+        comp = g.active(pid)
+        from cyc import company, commands_collect
+        cu = next(iter(comp["customers"]))
+        inv = company.create_invoice(g, comp, cu, 1000, "Work")
+        inv["ignores"] = 99
+        inv["pay_day"] = g.s["day"] + 10000
+        self.assertIn("not due yet", run(g, pid, "collect %s" % inv["id"]) + run(g, pid, "remind %s" % inv["id"]))
+        while g.s["day"] <= inv["due"]:
+            run(g, pid, "end")
+        out = run(g, pid, "collect %s" % inv["id"])
+        self.assertIn("more than 7 days overdue", out)
+        self.assertIn("ignored 3 reminders", out)
+        run(g, pid, "remind %s" % inv["id"])
+        self.assertIn("already sent a reminder", run(g, pid, "remind %s" % inv["id"]))
+        for _ in range(2):
+            for _ in range(3):
+                run(g, pid, "end")
+            run(g, pid, "remind %s" % inv["id"])
+        while g.s["day"] <= inv["due"] + 7 or commands_collect.ignored(inv, g.s["day"]) < 3:
+            run(g, pid, "end")
+        self.assertEqual(inv["status"], "sent", "ignored reminders do not make them pay")
+        self.assertIn("collect %s" % inv["id"], run(g, pid, "payments"))
+        cash = comp["cash"]
+        out = run(g, pid, "collect %s" % inv["id"])
+        self.assertIn("handed to", out)
+        self.assertEqual(inv["status"], "collector")
+        self.assertLess(comp["cash"], cash, "file fee")
+        self.assertTrue(comp["customers"][cu]["bad_payer"])
+        for _ in range(40):
+            run(g, pid, "end")
+            if inv["status"] != "collector":
+                break
+        self.assertIn(inv["status"], ("paid", "partly paid", "written off"))
+        self.assertTrue(any(m["from"] == commands_collect.COLLECTOR for m in comp["inbox"]))
+
+    def test_normal_customers_react_to_a_reminder(self):
+        random.seed(6)
+        g = Game(mode="single")
+        pid = g.add_player("D")
+        g.connected = {pid}
+        g.create_company_for(pid, "Debt BV", "electrical", "Brightwater")
+        comp = g.active(pid)
+        from cyc import company
+        cu = next(iter(comp["customers"]))
+        inv = company.create_invoice(g, comp, cu, 1000, "Work")
+        inv["ignores"] = 0
+        inv["pay_day"] = g.s["day"] + 200
+        while g.s["day"] <= inv["due"]:
+            run(g, pid, "end")
+        run(g, pid, "remind %s" % inv["id"])
+        for _ in range(30):
+            run(g, pid, "end")
+        self.assertEqual(inv["status"], "paid")
 
 
 class GameWindow(unittest.TestCase):

@@ -123,11 +123,16 @@ def create_invoice(g, comp, customer_id, net, text, wo=None, contract=None):
     pay_day = day + term + random.randint(-8, 5)
     if random.random() < 0.12:
         pay_day += random.randint(15, 45)
+    from . import commands_collect
+    ignores = 0 if cu.get("company") else commands_collect.payment_behaviour()     # reminders this customer ignores
+    if ignores:
+        pay_day = day + 10000                          # they do not pay by themselves
     gross = taxes.vat_on_sale(comp, net)
     taxes.book(g, comp, "rev", net)
     iid = g.new_id("INV")
     comp["invoices"][iid] = {"id": iid, "wo": wo or contract or "-", "customer": cu["id"], "amount": gross, "net": net,
-                             "day": day, "due": day + term, "pay_day": max(day + 1, pay_day), "status": "sent", "reminders": 0}
+                             "day": day, "due": day + term, "pay_day": max(day + 1, pay_day), "status": "sent", "reminders": 0,
+                             "reminder_days": [], "ignores": ignores}
     sent(g, comp, cu["email"], "Invoice %s" % iid, "%s: %s + VAT = %s, payable within %d days." % (text, money(net), money(gross), term))
     if cu.get("company"):
         b2b.invoice_company(g, comp, comp["invoices"][iid], cu["company"], net)
@@ -783,6 +788,9 @@ def company_day(g, comp, day):
             g.company_event(comp, c("PAYMENT RECEIVED", "green") + " %s for %s. Book it with 'process'." % (money(inv["amount"]), inv["id"]))
         elif inv["status"] == "sent" and day == inv["due"] + 1:
             g.company_event(comp, c("OVERDUE", "yellow") + " Invoice %s is past due. Send a reminder: 'remind %s'." % (inv["id"], inv["id"]))
+    # debt collection
+    from . import commands_collect
+    commands_collect.daily(g, comp, day)
     office = has_office(comp, day)
     if office and comp["deposits"]:
         total = sum(d["amount"] for d in comp["deposits"].values())
