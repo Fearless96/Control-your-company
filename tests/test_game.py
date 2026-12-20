@@ -28,6 +28,15 @@ def run(g, pid, line):
 
 def bot_day(g, pid):
     comp = g.active(pid)
+    if comp["deposits"]:
+        run(g, pid, "process")
+    if any(b["status"] == "unpaid" for b in comp["bills"].values()) and comp["cash"] > 0:
+        run(g, pid, "pay all")
+    for w in comp["workorders"].values():
+        if w["status"] in ("scheduled", "in_progress") and (not w["vehicle"] or w["vehicle"] not in comp["vehicles"]) and comp["vehicles"]:
+            run(g, pid, "vehicle %s %s" % (w["id"], max(comp["vehicles"], key=lambda v: data.VEHICLES[comp["vehicles"][v]["type"]]["cargo"])))
+        if w["status"] in ("scheduled", "in_progress") and not w["po"] and not w["materials_ready"]:
+            run(g, pid, "order %s" % w["id"])
     for r in list(comp["requests"].values()):
         if r["status"] == "open":
             if world.job_banned(g, r["job"]):
@@ -77,6 +86,11 @@ def bot_day(g, pid):
                 run(g, pid, "vehicle %s %s" % (w["id"], vid))
         elif w["status"] == "completed":
             run(g, pid, "invoice %s" % w["id"])
+            cu = comp["customers"].get(w["customer"])
+            if cu and cu.get("wants_contract") and cu["wants_contract"] in comp["fields"]:
+                fee = 60
+                run(g, pid, "contract offer %s %s %d" % (cu["id"], cu["wants_contract"], fee))
+                cu["wants_contract"] = None
     if comp["deposits"]:
         run(g, pid, "process")
     if any(b["status"] == "unpaid" for b in comp["bills"].values()) and comp["cash"] > 0:
@@ -84,13 +98,28 @@ def bot_day(g, pid):
     for i in comp["invoices"].values():
         if i["status"] == "sent" and g.s["day"] > i["due"]:
             run(g, pid, "remind %s" % i["id"])
+    t = comp["tax"]
+    if any(r["status"] in ("open", "estimated") for r in t["returns"].values()):
+        run(g, pid, "tax file all")
+    if any(b["status"] == "unpaid" for b in t["bills"].values()) and comp["cash"] > 0:
+        run(g, pid, "tax pay all")
+    for mc in comp["contracts"].values():
+        if mc["status"] == "countered":
+            run(g, pid, "contract accept %s" % mc["id"])
+    for e in comp["employees"].values():
+        if e["perf"] and sum(p[2] for p in e["perf"][-5:]) < 0.8 * sum(p[1] for p in e["perf"][-5:]):
+            if g.s["day"] - e.get("bot_talk", -99) > 15:
+                e["bot_talk"] = g.s["day"]
+                run(g, pid, "review %s" % e["id"])
+                run(g, pid, "talk %s motivate" % e["id"])
 
 
 EXTRA = ["status", "inbox", "read all", "outbox", "customers", "requests all", "quotes all", "jobs", "wo all",
          "calendar 5", "shop tools", "shop vehicles", "shop products", "shop products heatpump", "purchases all",
          "assets", "staff", "jobmarket", "courses", "fields", "finance", "payments", "invoices", "bills",
          "companies", "market", "offers", "news 5", "regs", "tenders", "leaderboard", "players", "help", "guide",
-         "help quote", "help finance", "time", "prospect", "advertise 300", "vacancy", "say hello"]
+         "help quote", "help finance", "time", "prospect", "advertise 300", "vacancy", "say hello",
+         "contracts all", "suppliers", "taxes", "help taxes", "help contracts"]
 
 
 class SinglePlayer(unittest.TestCase):
@@ -130,6 +159,35 @@ class SinglePlayer(unittest.TestCase):
                 run(g, pid, "promote %s" % appr)
             if day == 150 and comp["cash"] > 40000:
                 run(g, pid, "found Sol BV | solar | Utrecht | 10000")
+            if day == 30:
+                cu = list(comp["customers"])[0]
+                run(g, pid, "contract offer %s electrical 60 visits=2" % cu)
+                run(g, pid, "supplier contract techwholesale 3")
+                run(g, pid, "order X1 supplier=quickparts")
+                run(g, pid, "buy product %s 1 supplier=budgetbulk" % next(iter(g.s["world"]["products"])))
+            if day == 90:
+                for mc in list(comp["contracts"].values()):
+                    run(g, pid, "contract %s" % mc["id"])
+                for sc in list(comp["supplier_contracts"].values()):
+                    if sc["status"] == "countered":
+                        run(g, pid, "supplier accept %s" % sc["id"])
+                e = list(comp["employees"])[-1]
+                run(g, pid, "talk %s motivate" % e)
+                run(g, pid, "fire %s" % e)
+                run(g, pid, "fire %s cancel" % e)
+                run(g, pid, "jump")
+                run(g, pid, "jump +3")
+                run(g, pid, "wait 2")
+            if day == 300:
+                for mc in list(comp["contracts"].values()):
+                    if mc["status"] == "active":
+                        run(g, pid, "contract end %s" % mc["id"])
+                for sc in list(comp["supplier_contracts"].values()):
+                    if sc["status"] == "active":
+                        run(g, pid, "supplier end %s" % sc["id"])
+            for w in comp["workorders"].values():
+                if w["status"] == "in_progress" and random.random() < 0.05:
+                    run(g, pid, "visit %s" % w["id"])
             if day == 200:
                 b = next(iter(g.s["world"]["market"]))
                 run(g, pid, "offer %s %d" % (b, g.s["world"]["market"][b]["asking"]))
@@ -139,6 +197,9 @@ class SinglePlayer(unittest.TestCase):
             run(g, pid, "end")
             for _, text in g.drain():
                 assert "Internal error" not in text
+        t = comp["tax"]
+        print("taxes: %d returns, fines %d, late %d, contracts %d" % (
+            len(t["returns"]), sum(1 for b in t["bills"].values() if "fine" in b["text"].lower()), t["late_count"], len(comp["contracts"])))
         done = sum(1 for w in comp["workorders"].values() if w["status"] in ("invoiced", "paid"))
         self.assertGreater(done, 5, "bot should complete jobs")
         print("\nafter %d days: cash %s, reputation %.0f, %d jobs invoiced, %d companies, regs %s" % (
@@ -225,6 +286,10 @@ class Multiplayer(unittest.TestCase):
         self.assertTrue(g.s["players"]["alice"]["companies"], "seller gets a new company with the money")
         out, _ = cmd(clients["bob"], "companies")
         self.assertIn(alice_c, out)
+        day = g.s["day"]
+        for n in ["alice", "bob", "carol", "dave"]:
+            cmd(clients[n], "jump")
+        self.assertGreater(g.s["day"], day)
         out, notes = cmd(clients["carol"], "say hi all")
         out, _ = cmd(clients["alice"], "/force")
         self.assertIn("advance", out)

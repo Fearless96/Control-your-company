@@ -187,20 +187,21 @@ class Server:
                 pass
 
     def _maybe_advance(self):
-        players = [p for pid, p in self.g.s["players"].items() if pid in self.g.connected and p["companies"]]
-        if players and all(p["ready"] for p in players):
-            self.g.advance()
+        self.g.try_advance()
 
     def _host_command(self, pid, text):
         parts = text[1:].split()
         cmd = parts[0].lower() if parts else ""
         if cmd in ("help", "?"):
-            return "Host commands: /force (end the day for everybody), /kick <name>, /save, /info"
+            return "Host commands: /force (end the day for everybody), /jump (skip ahead for everybody), /kick <name>, /save, /info"
         if pid != self.host_pid:
             return "Only the host can use / commands."
         if cmd == "force":
             self.g.advance()
             return "Day forced to advance."
+        if cmd == "jump":
+            n = self.g.jump()
+            return "Jumped ahead %d day(s)." % n
         if cmd == "save":
             self.autosave()
             return "Game saved as '%s'." % self.save_name

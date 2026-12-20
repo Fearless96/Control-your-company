@@ -1,7 +1,7 @@
 """Company state and the daily simulation of one company."""
 import random
 
-from . import data, world
+from . import data, world, taxes, contracts
 from .util import (add_workdays, date_of, fmt_day, is_workday, money, person_name,
                    business_name, street, email_for, phone, domain_for, poisson, c)
 
@@ -15,7 +15,8 @@ def make_employee(g, role, skill, certs, wage=None):
     return {"id": eid, "name": person_name(), "role": role, "skill": skill, "certs": list(certs),
             "wage": wage or int(base * (0.9 + 0.08 * skill) / 10) * 10, "status": "active",
             "start_day": 0, "training": None, "xp": 0, "morale": random.randint(60, 85),
-            "last_contact": -99, "email": None, "phone": phone()}
+            "last_contact": g.s["day"], "email": None, "phone": phone(),
+            "slacking": 0, "perf": [], "warnings": 0, "leaving": None}
 
 
 def new_company(g, owner, name, field, city, cash=50000, starter=True):
@@ -26,6 +27,7 @@ def new_company(g, owner, name, field, city, cash=50000, starter=True):
             "quotes": {}, "workorders": {}, "pos": {}, "invoices": {}, "bills": {}, "deposits": {},
             "inbox": [], "outbox": [], "ledger": [], "events": [], "licenses": {},
             "advert_until": -1, "prospects_today": 0, "founded": g.s["day"], "parent": None}
+    ensure(comp)
     g.s["companies"][cid] = comp
     if starter and field:
         cert = data.FIELDS[field]["cert"]
@@ -54,6 +56,22 @@ def new_company(g, owner, name, field, city, cash=50000, starter=True):
     return comp
 
 
+def ensure(comp):
+    """Add fields introduced by newer versions (keeps old saves working)."""
+    comp.setdefault("contracts", {})
+    comp.setdefault("supplier_contracts", {})
+    comp.setdefault("purchase_log", [])
+    taxes.state(comp)
+    for e in comp["employees"].values():
+        e.setdefault("slacking", 0)
+        e.setdefault("perf", [])
+        e.setdefault("warnings", 0)
+        e.setdefault("leaving", None)
+    ev = comp.get("events", [])
+    comp["events"] = [x if isinstance(x, dict) else {"day": 0, "text": x, "minor": False} for x in ev]
+    return comp
+
+
 def company_from_market(g, owner, biz):
     comp = new_company(g, owner, biz["name"], None, biz["city"], cash=biz["cash"], starter=False)
     comp["fields"] = list(biz["fields"])
@@ -68,11 +86,34 @@ def company_from_market(g, owner, biz):
 
 
 # ================================================================== helpers
-def ledger(g, comp, amount, text):
+def ledger(g, comp, amount, text, pl=None):
+    """Change cash. pl='rev' or 'cost' also books it in the profit and loss account (for taxes)."""
+    if pl:
+        taxes.book(g, comp, pl, amount)
     comp["cash"] += amount
     comp["ledger"].append({"day": g.s["day"], "amount": round(amount, 2), "text": text})
     if len(comp["ledger"]) > 300:
         del comp["ledger"][:100]
+
+
+book = taxes.book
+
+
+def create_invoice(g, comp, customer_id, net, text, wo=None, contract=None):
+    """Invoice a customer: VAT is added on top of the net price."""
+    cu = comp["customers"][customer_id]
+    day = g.s["day"]
+    term = 14 if cu["type"] == "consumer" else 30
+    pay_day = day + term + random.randint(-8, 5)
+    if random.random() < 0.12:
+        pay_day += random.randint(15, 45)
+    gross = taxes.vat_on_sale(comp, net)
+    taxes.book(g, comp, "rev", net)
+    iid = g.new_id("INV")
+    comp["invoices"][iid] = {"id": iid, "wo": wo or contract or "-", "customer": cu["id"], "amount": gross, "net": net,
+                             "day": day, "due": day + term, "pay_day": max(day + 1, pay_day), "status": "sent", "reminders": 0}
+    sent(g, comp, cu["email"], "Invoice %s" % iid, "%s: %s + VAT = %s, payable within %d days." % (text, money(net), money(gross), term))
+    return comp["invoices"][iid]
 
 
 def mail(g, comp, sender, subject, body, ref=None):
@@ -149,7 +190,9 @@ def monthly_costs(g, comp):
             veh += spec["monthly"] * (1 if spec["electric"] else vmult)
     rent = 800 + 120 * len(comp["employees"])
     interest = comp["loan"] * 0.006
-    return {"wages": round(wages), "vehicles": round(veh), "rent": rent, "interest": round(interest)}
+    out = {"wages": round(wages), "vehicles": round(veh), "rent": rent, "interest": round(interest)}
+    out["accountant"] = data.ACCOUNTANT_FEE if comp.get("tax", {}).get("accountant") else 0
+    return out
 
 
 def estimate_daily_hours(g, comp, wo, crew=None, day=None):
@@ -180,6 +223,8 @@ def valuation(g, comp):
     v += sum(i["amount"] for i in comp["invoices"].values() if i["status"] != "paid")
     v += sum(d["amount"] for d in comp["deposits"].values())
     v -= sum(b["amount"] for b in comp["bills"].values() if b["status"] == "unpaid")
+    v -= taxes.liabilities(comp)
+    v += sum(mc["fee"] * 12 for mc in comp["contracts"].values() if mc["status"] == "active")
     for veh in comp["vehicles"].values():
         if veh["status"] == "active" and not veh.get("rental_until"):
             v += data.VEHICLES[veh["type"]]["price"] * 0.65
@@ -445,7 +490,19 @@ def process_work(g, comp, day):
                 wo["delay_days"] += 1
                 g.company_event(comp, c("LOST DAY", "yellow") + " %s: the customer was not home - nobody told them you were coming (use 'notify')." % wo["id"])
                 continue
-        hours = estimate_daily_hours(g, comp, wo, crew)
+        expected = estimate_daily_hours(g, comp, wo, crew)
+        hours = 0.0
+        for e in crew:
+            own = estimate_daily_hours(g, comp, wo, [e])
+            real = own * (0.5 if e.get("slacking") else 1.0) * (0.85 if e.get("leaving") else 1.0)
+            e["perf"] = (e.get("perf", []) + [[day, round(own, 2), round(real, 2)]])[-15:]
+            hours += real
+        if hours < expected * 0.85:
+            noted = day - wo.get("low_note", -99) < 5
+            if not noted:
+                wo["low_note"] = day
+            g.company_event(comp, c("LOW OUTPUT", "yellow") + " %s: the crew delivered %.1f of the %.1f hours you planned. ('review <employee>', 'visit %s')" % (
+                wo["id"], hours, expected, wo["id"]), minor=noted)
         if first and not wo["briefed"]:
             hours *= 0.5
             wo["briefed"] = True
@@ -460,12 +517,22 @@ def process_work(g, comp, day):
         if wo["hours_done"] >= wo["hours_total"]:
             complete_workorder(g, comp, wo, crew, day)
         else:
-            g.company_event(comp, "%s: worked %.1f h, %d%% done." % (wo["id"], hours, 100 * wo["hours_done"] / wo["hours_total"]))
+            g.company_event(comp, "%s: worked %.1f h, %d%% done." % (wo["id"], hours, 100 * wo["hours_done"] / wo["hours_total"]), minor=True)
 
 
 def complete_workorder(g, comp, wo, crew, day):
     wo["status"] = "completed"
     wo["completed"] = day
+    if wo.get("contract"):
+        wo["status"] = "closed"
+        mc = comp["contracts"].get(wo["contract"])
+        if mc:
+            mc["missed"] = 0
+        cust = comp["customers"].get(wo["customer"])
+        if cust:
+            cust["satisfaction"] = min(100, (cust["satisfaction"] or 70) + 3)
+        g.company_event(comp, c("MAINTENANCE DONE", "green") + " %s for contract %s (covered by the monthly fee)." % (wo["id"], wo["contract"]))
+        return
     skill = sum(e["skill"] for e in crew) / float(len(crew))
     sat = 58 + skill * 6 + (6 if wo["informed"] else 0) - wo["delay_days"] * 3
     if day > wo["promised"] + 10:
@@ -482,6 +549,16 @@ def complete_workorder(g, comp, wo, crew, day):
                  data.JOBS[wo["job"]]["name"], sat, " Great work!" if sat >= 80 else "", cust["contact"]), ref=wo["id"])
     g.company_event(comp, c("COMPLETED", "green", "b") + " %s %s - satisfaction %d/100. Send the invoice with 'invoice %s'." % (
         wo["id"], data.JOBS[wo["job"]]["name"], sat, wo["id"]))
+    field = data.JOBS[wo["job"]]["field"]
+    has_mc = any(m["customer"] == wo["customer"] and m["field"] == field and m["status"] in ("offered", "countered", "active")
+                 for m in comp["contracts"].values())
+    if cust and sat >= 70 and not has_mc and random.random() < 0.3:
+        cust["wants_contract"] = field
+        fee = contracts.fair_fee("maint_" + field, 2)
+        mail(g, comp, cust["name"], "Maintenance contract?",
+             "We are very happy with the new installation. Could you offer us a %s maintenance contract? "
+             "(contract offer %s %s <monthly fee> visits=2 - around %s per month seems normal)" % (
+                 data.FIELDS[field]["name"], cust["id"], field, money(fee)))
     if wo.get("subcontract_from"):
         parent = g.s["companies"].get(wo["subcontract_from"])
         if parent:
@@ -517,6 +594,18 @@ def company_day(g, comp, day):
             g.company_event(comp, c("TRAINING DONE", "green") + " %s completed '%s'." % (e["name"], data.COURSES[course]["name"]))
         elif t and day == t["start"]:
             g.company_event(comp, "%s started training '%s' (until %s)." % (e["name"], data.COURSES[t["course"]]["name"], fmt_day(t["end"])))
+    # staff serving their notice period leave; slackers keep (or stop) slacking
+    for e in list(comp["employees"].values()):
+        if e.get("leaving") is not None and day >= e["leaving"]:
+            remove_employee(comp, e)
+            g.company_event(comp, c("LEFT", "yellow", "b") + " %s's notice period is over; they have left the company." % e["name"])
+            continue
+        if wd and e.get("slacking"):
+            e["slacking"] -= 1
+    # contracts and taxes
+    contracts.maintenance_daily(g, comp, day)
+    contracts.supplier_daily(g, comp, day)
+    taxes.daily(g, comp, day)
     # licences
     for f, ready in list(comp["licenses"].items()):
         if day >= ready:
@@ -548,7 +637,7 @@ def company_day(g, comp, day):
     # rentals
     for vid, v in list(comp["vehicles"].items()):
         if v.get("rental_until") is not None:
-            ledger(g, comp, -data.VEHICLES[v["type"]]["rent"], "Rental %s" % vid)
+            ledger(g, comp, -data.VEHICLES[v["type"]]["rent"], "Rental %s" % vid, pl="cost")
             if day >= v["rental_until"]:
                 del comp["vehicles"][vid]
                 g.company_event(comp, "Rental vehicle %s was returned." % vid)
@@ -613,13 +702,21 @@ def company_day(g, comp, day):
     if date_of(day).day == 1:
         mc = monthly_costs(g, comp)
         for k, v in mc.items():
-            if v:
-                ledger(g, comp, -v, "Monthly %s" % k)
-        g.company_event(comp, "Monthly costs paid: %s (wages %s, vehicles %s, rent %s, interest %s)." % (
-            money(sum(mc.values())), money(mc["wages"]), money(mc["vehicles"]), money(mc["rent"]), money(mc["interest"])))
+            if not v:
+                continue
+            if k == "wages":
+                # employees get their net wage now; the withheld wage tax goes to the tax office
+                ledger(g, comp, -v * (1 - data.PAYROLL_TAX_RATE), "Net wages")
+                taxes.book(g, comp, "cost", v)
+                taxes.payroll_return(g, comp, v)
+            else:
+                ledger(g, comp, -v, "Monthly %s" % k, pl="cost")
+        g.company_event(comp, "Monthly costs: %s (wages %s of which %s payroll tax to file, vehicles %s, rent %s, interest %s%s)." % (
+            money(sum(mc.values())), money(mc["wages"]), money(mc["wages"] * data.PAYROLL_TAX_RATE), money(mc["vehicles"]),
+            money(mc["rent"]), money(mc["interest"]), ", accountant %s" % money(mc["accountant"]) if mc["accountant"] else ""))
         if comp["cash"] < 0:
             interest = -comp["cash"] * 0.02
-            ledger(g, comp, -interest, "Overdraft interest")
+            ledger(g, comp, -interest, "Overdraft interest", pl="cost")
             g.company_event(comp, c("OVERDRAWN", "red", "b") + " Your account is negative; overdraft interest %s." % money(interest))
     # morale and job market once a week
     if date_of(day).weekday() == 0:
@@ -634,14 +731,34 @@ def company_day(g, comp, day):
             if e["morale"] < 40:
                 g.company_event(comp, c("UNHAPPY", "yellow") + " %s has low morale (%d). Call them, raise their wage (market %s) or offer training." % (
                     e["name"], e["morale"], money(market)))
+            if e.get("leaving") is not None:
+                if e.get("resigned") and e["morale"] >= 55:
+                    e["leaving"] = None
+                    e["resigned"] = False
+                    mail(g, comp, e["name"], "Resignation withdrawn", "Things have improved a lot. I would like to stay after all!")
+                    g.company_event(comp, c("STAYING", "green") + " %s withdrew their resignation." % e["name"])
+                continue
             if e["morale"] < 25 and random.random() < 0.25:
-                del comp["employees"][e["id"]]
-                for wo in comp["workorders"].values():
-                    if e["id"] in wo["crew"]:
-                        wo["crew"].remove(e["id"])
-                mail(g, comp, e["name"], "Resignation", "I am leaving the company. Low morale - I never hear from management and the pay is poor.")
-                g.company_event(comp, c("RESIGNED", "red", "b") + " %s quit because of low morale." % e["name"])
+                e["leaving"] = day + data.CONTRACT_NOTICE_DAYS
+                e["resigned"] = True
+                mail(g, comp, e["name"], "Resignation",
+                     "I hereby resign. With my one month notice period my last day is %s. "
+                     "I hardly hear from management and the pay is poor." % fmt_day(e["leaving"]))
+                g.company_event(comp, c("RESIGNED", "red", "b") + " %s resigned; last day %s. Raise their morale above 55 (talk, wage, training) and they may stay." % (
+                    e["name"], fmt_day(e["leaving"])))
+                continue
+            if not e.get("slacking") and e["role"] != "office":
+                chance = 0.03 + max(0, 60 - e["morale"]) / 250.0 + (0.04 if day - e.get("last_contact", -99) > 20 else 0)
+                if random.random() < chance:
+                    e["slacking"] = random.randint(5, 20)
         refresh_candidates(g, comp)
+
+
+def remove_employee(comp, e):
+    comp["employees"].pop(e["id"], None)
+    for wo in comp["workorders"].values():
+        if e["id"] in wo["crew"]:
+            wo["crew"].remove(e["id"])
 
 
 def _candidate_answer(g, comp, cand, day):
@@ -651,6 +768,8 @@ def _candidate_answer(g, comp, cand, day):
     if off["wage"] >= ask or (off["wage"] >= ask * 0.92 and random.random() < 0.5):
         e = dict(cand)
         e.pop("offer", None)
+        e.pop("notice", None)
+        e.update({"slacking": 0, "perf": [], "warnings": 0, "leaving": None})
         e["wage"] = off["wage"]
         e["status"] = "pending"
         e["start_day"] = add_workdays(day, cand.get("notice", 10))

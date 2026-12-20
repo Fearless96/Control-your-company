@@ -27,7 +27,7 @@ def init_world(g):
                 # some older generations are already at end of life
                 if random.random() < 0.5:
                     old["status"] = "eol"
-                    old["discontinue_day"] = random.randint(15, 70)
+                    old["discontinue_day"] = random.randint(40, 330)
                 else:
                     old["status"] = "discontinued"
                     old["discontinue_day"] = -random.randint(1, 60)
@@ -96,7 +96,13 @@ def newest_model(g, cat, brand=None):
 
 
 def successor(g, model):
-    return newest_model(g, model["category"], model["brand"]) or newest_model(g, model["category"])
+    """Best replacement for a model: the newest active model, preferably of the same brand."""
+    ms = [m for m in g.s["world"]["products"].values()
+          if m["category"] == model["category"] and m["status"] == "active" and m["id"] != model["id"]]
+    if not ms:
+        return newest_model(g, model["category"])
+    same = [m for m in ms if m["brand"] == model["brand"]]
+    return max(same or ms, key=lambda m: (m["gen"], m["released"]))
 
 
 def job_requirements(g, job_id):
@@ -143,15 +149,17 @@ def world_day(g, day):
         if r["active"] and day >= r["until"]:
             r["active"] = False
             r["until"] = None
-            g.news(c("REGULATION REVERTED", "yellow", "b") + " %s: %s" % (reg["name"], reg["off"]))
+            g.news(c("REGULATION REVERTED", "yellow", "b") + " %s: %s" % (reg["name"], reg["off"]), important=True)
         elif not r["active"] and day > 15 and random.random() < reg["chance"]:
             r["active"] = True
             r["since"] = day
             r["until"] = day + random.randint(*reg["dur"])
-            g.news(c("NEW REGULATION", "yellow", "b") + " %s: %s" % (reg["name"], reg["on"]))
+            g.news(c("NEW REGULATION", "yellow", "b") + " %s: %s" % (reg["name"], reg["on"]), important=True)
 
     # product lifecycle: new generations come out, old ones are discontinued
     for m in list(w["products"].values()):
+        if m["status"] == "eol" and m["discontinue_day"] - day in (90, 30):
+            _eol_mail(g, m, day, reminder=True)
         if m["status"] == "eol" and day >= m["discontinue_day"]:
             m["status"] = "discontinued"
             succ = successor(g, m)
@@ -171,9 +179,13 @@ def world_day(g, day):
             g.news(c("NEW SYSTEM", "green") + " %s released: %s [%s], %s, lead time %d working days." % (
                 brand, new["name"], new["id"], money(product_price(g, new)), new["lead"]))
             for o in olds:
-                o["status"] = "eol"
-                o["discontinue_day"] = day + random.randint(30, 80)
-                g.news(c("END OF LIFE", "yellow") + " %s will be discontinued on %s." % (o["name"], fmt_day(o["discontinue_day"])))
+                announce_eol(g, o, day, "replaced by the new %s" % new["name"])
+    # sometimes a supplier stops a product line or component without a direct successor
+    if random.random() < 0.004:
+        cands = [m for m in w["products"].values() if m["status"] == "active"
+                 and sum(1 for x in w["products"].values() if x["category"] == m["category"] and x["status"] == "active") >= 3]
+        if cands:
+            announce_eol(g, random.choice(cands), day, "the manufacturer stops producing a key component")
 
     # businesses for sale
     for bid, b in list(w["market"].items()):
@@ -192,6 +204,36 @@ def world_day(g, day):
     for t in open_t:
         if day >= t["deadline"]:
             _resolve_tender(g, t, day)
+
+
+def announce_eol(g, m, day, reason):
+    """Suppliers announce a discontinuation one year in advance."""
+    m["status"] = "eol"
+    m["discontinue_day"] = day + 365
+    g.news(c("END OF LIFE", "yellow") + " %s will be discontinued on %s (%s)." % (m["name"], fmt_day(m["discontinue_day"]), reason))
+    _eol_mail(g, m, day, reason=reason)
+
+
+def _eol_mail(g, m, day, reason="", reminder=False):
+    from .company import mail
+    fields = {j["field"] for j in data.JOBS.values() if j["system"] == m["category"]}
+    succ = successor(g, m)
+    for comp in g.s["companies"].values():
+        if not fields & set(comp["fields"]):
+            continue
+        stock = comp["inventory"].get(m["id"], 0)
+        open_wos = [w["id"] for w in comp["workorders"].values() if w.get("model") == m["id"]
+                    and w["status"] in ("planning", "scheduled") and not w["po"] and not w["materials_ready"]]
+        days_left = m["discontinue_day"] - day
+        body = ("%s\n\n%s will no longer be supplied after %s (%d days from now)%s.\n"
+                "You can still order it until then (a last-time buy for spare parts or open jobs).\n%s%s%s" % (
+                    "REMINDER - end of life" if reminder else "Product termination notice",
+                    m["name"], fmt_day(m["discontinue_day"]), days_left, (" because " + reason) if reason else "",
+                    ("Recommended successor: %s [%s].\n" % (succ["name"], succ["id"])) if succ and succ["id"] != m["id"] else "",
+                    ("You have %d in stock.\n" % stock) if stock else "",
+                    ("Work orders that still need this product: %s\n" % ", ".join(open_wos)) if open_wos else ""))
+        mail(g, comp, "%s product management (via TechWholesale BV)" % m["brand"],
+             "%s: %s discontinued per %s" % ("Reminder" if reminder else "End of life notice", m["name"], fmt_day(m["discontinue_day"])), body)
 
 
 # ------------------------------------------------------------------ market
@@ -259,7 +301,7 @@ def _new_tender(g, day):
          "fair": round(fair), "bids": {}, "status": "open", "winner": None, "price": None}
     g.s["world"]["tenders"][tid] = t
     g.news(c("TENDER", "cyan", "b") + " [%s] %s. Field: %s. Bids close %s. Use 'tenders' and 'bid'." % (
-        tid, t["title"], data.FIELDS[job["field"]]["name"], fmt_day(t["deadline"])))
+        tid, t["title"], data.FIELDS[job["field"]]["name"], fmt_day(t["deadline"])), important=True)
 
 
 def _resolve_tender(g, t, day):

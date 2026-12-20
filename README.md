@@ -29,6 +29,18 @@ Saved games are kept outside the program folder and are only deleted if you say 
 - **Money**: invoices, received payments to process, supplier bills, late fees, credit hold and bank loans.
 - **Technical branches**: Electrical → Solar → Energy storage, EV charging; Plumbing → HVAC → Heat pumps; Networking → Security → Smart buildings.
 - **A changing world**: regulations come into force and get reverted again (gas boiler ban, subsidies, F-gas rules, low-emission zones…). New product generations come out and older ones are discontinued.
+- **Contracts** (all end one month after notice):
+  - Maintenance contracts with customers bring a monthly fee, and the game creates the maintenance visits for you.
+  - Discount contracts with suppliers have a minimum monthly purchase.
+  - Employees (dismissal or resignation) also work out one month's notice.
+- **Suppliers**: choose between a standard, a fast-but-pricey and a cheap-but-slow wholesaler. Suppliers e-mail you a year before a product or component is discontinued, with reminders at 90 and 30 days.
+- **Taxes**:
+  - VAT is filed quarterly, payroll tax monthly and corporate income tax yearly.
+  - Filing late means fines, then estimated assessments, and tax audits if it keeps happening.
+  - Paying late means penalties and interest, then the tax office seizes the money from your account (and your reputation suffers).
+  - Hire an accountant or office staff to handle it all.
+- **Staff performance**: employees may slack off. Spot it in low output reports, then `review` them, `visit` the job site, and `talk` (motivate, warn or praise). After three official warnings you can dismiss someone on the spot.
+- **Time control**: `jump` skips ahead to the next moment that needs you, `jump <date>` fast-forwards, and `wait N` lets several days pass. In multiplayer, everyone votes with `jump`.
 - **Grow**: buy businesses that are for sale, `found` sister companies that refer customers to each other, `subcontract` work and move cash and staff between them. Bid on public `tenders`.
 
 Type `guide` in the game for a walkthrough and `help` for every command.

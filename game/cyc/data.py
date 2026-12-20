@@ -219,3 +219,36 @@ LEZ_CITIES = ["Amsterdam", "Rotterdam", "Den Haag", "Utrecht"]
 
 HOURLY_MARKET_RATE = 65
 WAGES = {"technician": 3400, "apprentice": 2100, "office": 2900}
+
+# --------------------------------------------------------------- maintenance
+# One maintenance visit job per field. They are not requested on their own;
+# they are created automatically by maintenance contracts.
+_MAINT_TOOL = {"electrical": "multimeter", "plumbing": "pipe_press", "networking": "network_tester",
+               "solar": "multimeter", "battery": "multimeter", "ev": "multimeter", "hvac": "vacuum_pump",
+               "heatpump": "vacuum_pump", "security": "network_tester", "smarthome": "network_tester"}
+for _f, _tool in _MAINT_TOOL.items():
+    JOBS["maint_" + _f] = {"name": "Maintenance visit (%s)" % FIELDS[_f]["name"], "field": _f, "hours": 4,
+                           "crew": 1, "cargo": 1, "tools": ["basic_toolkit", _tool], "system": None,
+                           "materials": 0, "w_cons": 0, "w_biz": 0, "maint": True,
+                           "fgas": _f in ("hvac", "heatpump")}
+
+# --------------------------------------------------------------- suppliers
+# price/lead are multipliers, late = chance of a late delivery, max_disc = best
+# contract discount (%), scale = 90-day spend that earns the full discount.
+SUPPLIERS = {
+    "techwholesale": {"name": "TechWholesale BV", "sells": "products", "price": 1.00, "lead": 1.00, "late": 0.15, "max_disc": 12, "scale": 30000},
+    "quickparts":    {"name": "QuickParts Express", "sells": "products", "price": 1.07, "lead": 0.60, "late": 0.05, "max_disc": 6, "scale": 20000},
+    "budgetbulk":    {"name": "BudgetBulk Trading", "sells": "products", "price": 0.95, "lead": 1.35, "late": 0.30, "max_disc": 8, "scale": 40000},
+    "toolpro":       {"name": "ToolPro Supply", "sells": "tools", "price": 1.00, "lead": 1.00, "late": 0.10, "max_disc": 10, "scale": 8000},
+    "fleetdealer":   {"name": "Fleet Dealer", "sells": "vehicles", "price": 1.00, "lead": 1.00, "late": 0.10, "max_disc": 7, "scale": 60000},
+}
+DEFAULT_SUPPLIER = {"products": "techwholesale", "tools": "toolpro", "vehicles": "fleetdealer"}
+CONTRACT_NOTICE_DAYS = 30   # every contract ends one month after notice is given
+
+# --------------------------------------------------------------- taxes
+VAT_RATE = 0.21            # charged on invoices, reclaimable on goods you buy
+PAYROLL_TAX_RATE = 0.25    # part of gross wages withheld and paid to the tax office
+CIT_BRACKET = 200000       # corporate income tax: 19% up to this profit, 25.8% above
+CIT_LOW, CIT_HIGH = 0.19, 0.258
+ACCOUNTANT_FEE = 300       # per month, files and pays all returns on time
+TAX_FINES = {"vat": 350, "payroll": 150, "cit": 1500}

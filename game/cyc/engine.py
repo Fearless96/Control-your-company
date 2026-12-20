@@ -4,14 +4,15 @@ import math
 import random
 import shlex
 
-from . import data, world, company as co, VERSION
+from . import data, world, company as co, contracts, taxes, VERSION
 from .util import (c, money, fmt_day, table, header, bar, add_workdays, next_monday,
                    parse_day, is_workday, date_of, person_name, business_name, strip)
 
 COMMANDS = {}
 ALIASES = {}
 CATEGORY_ORDER = ["Basics", "Mail & contacts", "Customers", "Requests & quotes", "Work orders & planning",
-                  "Purchasing", "Staff & training", "Technical fields", "Finance", "Group & acquisitions",
+                  "Purchasing", "Staff & training", "Contracts & suppliers", "Technical fields", "Finance", "Taxes",
+                  "Group & acquisitions",
                   "World & multiplayer"]
 
 
@@ -85,7 +86,10 @@ class Game:
         self.outq = []
         self.connected = set()
         self.on_save = None
+        self.important = False
         world.init_world(self)
+        for comp in self.s["companies"].values():
+            co.ensure(comp)
 
     # -------------------------------------------------------------- basics
     def new_id(self, prefix):
@@ -100,13 +104,22 @@ class Game:
         q, self.outq = self.outq, []
         return q
 
-    def news(self, text):
+    def news(self, text, important=False):
+        if important:
+            self.important = True
         self.s["world"]["news"].append({"day": self.s["day"], "text": text})
         del self.s["world"]["news"][:-300]
         self.out(None, c("[NEWS %s] " % fmt_day(self.s["day"]), "cyan") + text)
 
-    def company_event(self, comp, text):
-        comp["events"].append(text)
+    def company_event(self, comp, text, minor=False):
+        comp["events"].append({"day": self.s["day"], "text": text, "minor": minor})
+        if not minor:
+            self.important = True
+
+    def take_events(self, comp):
+        out = "\n".join(e["text"] for e in comp["events"])
+        comp["events"] = []
+        return out
 
     def group(self, comp):
         return [x for x in self.s["companies"].values() if x["owner"] == comp["owner"]]
@@ -166,9 +179,9 @@ class Game:
         pl = [p for pid, p in self.s["players"].items() if pid in self.connected and p["companies"]]
         return [p["name"] for p in pl if not p["ready"]]
 
-    def advance(self):
+    def _tick(self):
+        """Simulate one day (and the weekend after a Friday)."""
         s = self.s
-        first = s["day"]
         while True:
             d = s["day"]
             for comp in list(s["companies"].values()):
@@ -177,16 +190,28 @@ class Game:
             s["day"] = d + 1
             if is_workday(s["day"]):
                 break
+
+    def _report(self, first):
+        s = self.s
+        multi = s["day"] - first > 3
         for pid, p in s["players"].items():
             p["ready"] = False
             parts = []
             for cid in p["companies"]:
                 comp = s["companies"].get(cid)
-                if comp and comp["events"]:
-                    parts.append(c("-- %s --" % comp["name"], "b") + "\n" + "\n".join("  " + e for e in comp["events"]))
+                if not comp or not comp["events"]:
+                    continue
+                evs = comp["events"]
+                if multi:
+                    minor = [e for e in evs if e["minor"]]
+                    evs = [e for e in evs if not e["minor"]]
+                lines = [("  %s  " % c(fmt_day(e["day"])[4:], "dim") if multi else "  ") + e["text"] for e in evs]
+                if multi and minor:
+                    lines.append(c("  (+%d routine progress updates)" % len(minor), "dim"))
+                parts.append(c("-- %s --" % comp["name"], "b") + "\n" + "\n".join(lines))
             unread = sum(1 for cid in p["companies"] for m in s["companies"][cid]["inbox"] if not m["read"])
-            text = header("Day report %s -> now %s" % (fmt_day(first), fmt_day(s["day"])))
-            text += "\n" + ("\n".join(parts) if parts else "  Quiet day.")
+            text = header("Report %s -> now %s" % (fmt_day(first), fmt_day(s["day"])))
+            text += "\n" + ("\n".join(parts) if parts else "  Quiet.")
             if unread:
                 text += "\n  " + c("%d unread e-mail(s) - type 'inbox'." % unread, "yellow")
             self.out(pid, text)
@@ -194,6 +219,38 @@ class Game:
             comp["events"] = []
         if self.on_save:
             self.on_save()
+
+    def advance(self, days=1):
+        """Advance a number of working days and send one combined report."""
+        first = self.s["day"]
+        for _ in range(days):
+            self._tick()
+        self._report(first)
+
+    def jump(self, max_days=30, until=None):
+        """Fast-forward until something needs attention (or a date is reached)."""
+        first = self.s["day"]
+        for _ in range(max_days if until is None else 400):
+            self.important = False
+            self._tick()
+            if until is not None:
+                if self.s["day"] >= until:
+                    break
+            elif self.important:
+                break
+        self._report(first)
+        return self.s["day"] - first
+
+    def try_advance(self):
+        """Multiplayer: advance when every connected player is ready."""
+        players = [p for pid, p in self.s["players"].items() if pid in self.connected and p["companies"]]
+        if not players or not all(p["ready"] for p in players):
+            return False
+        if all(p["ready"] == "jump" for p in players):
+            self.jump()
+        else:
+            self.advance()
+        return True
 
     # -------------------------------------------------------------- offers
     def npc_answer(self, of):
@@ -308,6 +365,14 @@ def cmd_guide(g, pid, comp, args, rest):
         "7. Grow: 'jobmarket'/'hire', 'courses'/'train', 'shop', 'fields'/'unlock' new branches,",
         "   'market'/'offer' to buy businesses, 'found' a sister company, 'tenders' for public work.",
         "8. Watch 'news' and 'regs': regulations and products change over time.",
+        "   Suppliers mail you a year before a product is discontinued.",
+        "9. Recurring income: 'contract offer' maintenance contracts. Save money: 'suppliers' and",
+        "   'supplier contract' for discounts. All contracts end one month after notice.",
+        "10. Taxes: VAT every quarter, payroll tax every month, corporate tax every year.",
+        "   'taxes', 'tax file all', 'tax pay all' - or 'accountant on'. Being late costs fines.",
+        "11. Staff can slack off: watch for LOW OUTPUT, use 'review', 'visit' and 'talk'.",
+        "   Dismissal ('fire') and resignations take one month notice.",
+        "12. Short on time? 'jump' skips to the next moment that needs you, 'jump +10' or 'wait 5'.",
     ])
 
 
@@ -348,6 +413,22 @@ def cmd_status(g, pid, comp, args, rest):
             alerts.append("%s not scheduled yet (promised %s)" % (w["id"], fmt_day(w["promised"])))
     if credit_hold(g, comp):
         alerts.append("CREDIT HOLD - pay overdue bills")
+    t = taxes.state(comp)
+    for r in t["returns"].values():
+        if r["status"] == "open" and r["deadline"] <= day + 14:
+            alerts.append("Tax return %s (%s) must be filed by %s" % (r["id"], r["label"], fmt_day(r["deadline"])))
+    for b in t["bills"].values():
+        if b["status"] == "unpaid" and b["due"] <= day + 7:
+            alerts.append("Tax bill %s %s due %s" % (b["id"], money(b["amount"]), fmt_day(b["due"])))
+    for mc in comp["contracts"].values():
+        if mc["status"] == "countered":
+            alerts.append("Maintenance contract %s: customer counter offer" % mc["id"])
+    for e in comp["employees"].values():
+        if e.get("leaving") is not None:
+            alerts.append("%s leaves on %s%s" % (e["name"], fmt_day(e["leaving"]), " (resigned)" if e.get("resigned") else ""))
+    lines.append("Maintenance contracts: %d active (%s/month)" % (
+        sum(1 for m in comp["contracts"].values() if m["status"] in ("active", "terminating")),
+        money(sum(m["fee"] for m in comp["contracts"].values() if m["status"] in ("active", "terminating")))))
     if alerts:
         lines.append(c("Attention:", "yellow", "b"))
         lines += ["  - " + a for a in alerts[:12]]
@@ -374,12 +455,32 @@ def cmd_end(g, pid, comp, args, rest):
         g.advance()
         return ""
     g.s["players"][pid]["ready"] = True
-    waiting = g.ready_status()
-    if not waiting:
-        g.advance()
+    if g.try_advance():
         return ""
+    waiting = g.ready_status()
     g.out(None, c("%s is ready to end the day. Waiting for: %s" % (g.s["players"][pid]["name"], ", ".join(waiting)), "dim"))
     return "You are ready. Waiting for: %s ('unready' to keep working)" % ", ".join(waiting)
+
+
+@cmd("Basics", "jump [date|+N]", aliases=("skip", "ff", "fastforward"))
+def cmd_jump(g, pid, comp, args, rest):
+    """Speed up time: skip ahead to the next moment that needs you, or to a date."""
+    if args:
+        until = parse_day(args[0], g.s["day"])
+        need(until > g.s["day"], "Pick a date in the future")
+        need(g.s["mode"] == "single", "In multiplayer use 'jump' without a date (everyone votes).")
+        g.jump(until=until)
+        return ""
+    if g.s["mode"] == "single":
+        n = g.jump()
+        return c("(jumped %d day(s))" % n, "dim")
+    g.s["players"][pid]["ready"] = "jump"
+    if g.try_advance():
+        return ""
+    waiting = g.ready_status()
+    g.out(None, c("%s wants to jump ahead. Waiting for: %s (the jump happens when everyone typed 'jump')" % (
+        g.s["players"][pid]["name"], ", ".join(waiting)), "dim"))
+    return "You voted to jump ahead. Waiting for: %s" % ", ".join(waiting)
 
 
 @cmd("Basics", "unready")
@@ -391,12 +492,11 @@ def cmd_unready(g, pid, comp, args, rest):
 
 @cmd("Basics", "wait <days>")
 def cmd_wait(g, pid, comp, args, rest):
-    """Single player: end several days in a row (stops when something needs you)."""
-    need(g.s["mode"] == "single", "In multiplayer use 'end' (everyone has to be ready).")
+    """Single player: let several working days pass at once, with one combined report."""
+    need(g.s["mode"] == "single", "In multiplayer use 'end' or 'jump' (everyone has to agree).")
     n = int(args[0]) if args else 1
-    need(1 <= n <= 30, "Wait between 1 and 30 days")
-    for _ in range(n):
-        g.advance()
+    need(1 <= n <= 60, "Wait between 1 and 60 days")
+    g.advance(n)
     return ""
 
 
@@ -525,6 +625,8 @@ def cmd_call(g, pid, comp, args, rest):
                                           (" Training %s until %s." % (data.COURSES[t["course"]]["name"], fmt_day(t["end"]))) if t else "")
         if e["status"] == "pending":
             msg = "%s: 'Looking forward to starting on %s!'" % (e["name"], fmt_day(e["start_day"]))
+        elif e.get("slacking") and random.random() < 0.3:
+            msg += " ...they sound distracted. Something seems off - maybe check their work ('review %s')." % e["id"]
         return msg
     cust = find(comp["customers"], key, "customer or employee")
     quotes = [q for q in comp["quotes"].values() if comp["requests"][q["request"]]["customer"] == cust["id"]
@@ -623,7 +725,7 @@ def cmd_advertise(g, pid, comp, args, rest):
     need(comp["cash"] >= amt, "Not enough cash")
     days = int(amt / 150)
     comp["advert_until"] = max(comp["advert_until"], g.s["day"]) + days
-    co.ledger(g, comp, -amt, "Advertising")
+    co.ledger(g, comp, -amt, "Advertising", pl="cost")
     return "Campaign running until %s." % fmt_day(comp["advert_until"])
 
 
@@ -796,7 +898,7 @@ def cmd_quote(g, pid, comp, args, rest):
     warn = ""
     if start < add_workdays(day, lead):
         warn = c("\nWarning: the product has a %d working day lead time - you may not make that start date." % lead, "yellow")
-    return "Quote %s sent to %s (%s): %s, start %s. Expect an answer by %s.%s" % (
+    return "Quote %s sent to %s (%s): %s excl. VAT, start %s. Expect an answer by %s.%s" % (
         qid, cu["name"], cu["email"], money(price), fmt_day(start), fmt_day(comp["quotes"][qid]["respond"]), warn)
 
 
@@ -836,7 +938,7 @@ def cmd_wo(g, pid, comp, args, rest):
     show_all = args and args[0] == "all"
     rows = []
     for w in comp["workorders"].values():
-        if not show_all and w["status"] in ("paid", "cancelled"):
+        if not show_all and w["status"] in ("paid", "cancelled", "closed"):
             continue
         cu = comp["customers"].get(w["customer"], {"name": "?"})
         prog = "%d%%" % (100 * w["hours_done"] / w["hours_total"]) if w["hours_total"] else "-"
@@ -997,7 +1099,10 @@ def cmd_notify(g, pid, comp, args, rest):
 @cmd("Work orders & planning", "order <WO>")
 def cmd_order(g, pid, comp, args, rest):
     """Order the system and materials for a work order from the wholesaler."""
-    need(args, "Usage: order <WO>")
+    need(args, "Usage: order <WO> [supplier=quickparts]")
+    kv, args = kv_args(args)
+    need(args, "Usage: order <WO> [supplier=quickparts]")
+    sup = _supplier_arg(kv, "products")
     w = _open_wo(comp, args[0])
     need(not w["materials_ready"] and not w["po"], "Materials are already %s" % ("delivered" if w["materials_ready"] else "ordered"))
     need(not credit_hold(g, comp), "The wholesaler refuses: you have bills more than 30 days overdue (credit hold).")
@@ -1020,33 +1125,48 @@ def cmd_order(g, pid, comp, args, rest):
             name = "%s x%d + materials" % (m["name"], w["qty"])
             cost += world.product_price(g, m) * w["qty"]
             lead = max(lead, m["lead"])
-    if len(g.group(comp)) >= 3:
-        cost *= 0.95
-    po = _make_po(g, comp, "product", item, w["qty"] if item else 1, cost, lead, name, wo=w["id"], bill=True)
+    po = _make_po(g, comp, "product", item, w["qty"] if item else 1, cost, lead, name, wo=w["id"], bill=True, sup=sup)
     w["po"] = po["id"]
-    return "Ordered %s (%s) - %s, expected %s. Invoice due 30 days after delivery.%s" % (
-        name, po["id"], money(cost), fmt_day(po["promised"]), " System taken from stock." if from_stock else "")
+    return "Ordered %s from %s (%s) - %s excl. VAT, expected %s. Invoice due 30 days after delivery.%s" % (
+        name, po["supplier"], po["id"], money(po["cost"]), fmt_day(po["promised"]), " System taken from stock." if from_stock else "")
 
 
-def _make_po(g, comp, kind, item, qty, cost, lead, name, wo=None, bill=False, vehicle=None):
+def _make_po(g, comp, kind, item, qty, net, lead, name, wo=None, bill=False, vehicle=None, sup=None):
+    """Place a purchase order. Net prices are before contract discount and VAT."""
+    sells = {"product": "products", "tool": "tools", "vehicle": "vehicles"}[kind]
+    sup = sup or data.DEFAULT_SUPPLIER[sells]
+    spec = data.SUPPLIERS[sup]
+    net = contracts.price(g, comp, sup, net)
+    lead = contracts.lead(sup, lead)
     day = g.s["day"]
     promised = add_workdays(day, lead)
     arrival = promised
-    if lead > 3 and random.random() < 0.15:
+    if lead > 3 and random.random() < spec["late"]:
         arrival = add_workdays(promised, random.randint(2, 8))   # supplier delays happen
     poid = g.new_id("PO")
-    supplier = {"product": "TechWholesale BV", "tool": "ToolPro Supply", "vehicle": "Fleet Dealer"}[kind]
-    po = {"id": poid, "kind": kind, "item": item, "qty": qty, "cost": round(cost, 2), "ordered": day,
+    po = {"id": poid, "kind": kind, "item": item, "qty": qty, "cost": round(net, 2), "ordered": day,
           "promised": promised, "arrival": arrival, "status": "ordered", "wo": wo, "name": name,
-          "supplier": supplier, "vehicle": vehicle}
+          "supplier": spec["name"], "vehicle": vehicle}
     comp["pos"][poid] = po
+    contracts.log_purchase(g, comp, sup, net)
+    gross = taxes.vat_on_purchase(comp, net)
+    if kind != "vehicle":
+        co.book(g, comp, "cost", net)     # vehicles are depreciated yearly instead
     if bill:
         bid = g.new_id("B")
-        comp["bills"][bid] = {"id": bid, "po": poid, "supplier": supplier, "amount": round(cost, 2),
+        comp["bills"][bid] = {"id": bid, "po": poid, "supplier": spec["name"], "amount": gross,
                               "due": arrival + 30, "status": "unpaid"}
     else:
-        co.ledger(g, comp, -cost, "%s %s" % (supplier, name))
+        co.ledger(g, comp, -gross, "%s %s" % (spec["name"], name))
     return po
+
+
+def _supplier_arg(kv, sells):
+    if "supplier" not in kv:
+        return data.DEFAULT_SUPPLIER[sells]
+    sup = contracts.supplier_key(kv["supplier"])
+    need(sup and data.SUPPLIERS[sup]["sells"] == sells, "Unknown supplier for %s. See 'suppliers'." % sells)
+    return sup
 
 
 @cmd("Work orders & planning", "model <WO> <M>")
@@ -1070,9 +1190,7 @@ def cmd_cancel(g, pid, comp, args, rest):
     need(args, "Usage: cancel <WO>")
     w = _open_wo(comp, args[0])
     co.cancel_workorder(g, comp, w, "Cancelled by you.")
-    out = "\n".join(comp["events"])
-    comp["events"] = []
-    return out
+    return g.take_events(comp)
 
 
 @cmd("Work orders & planning", "calendar [days]", aliases=("cal",))
@@ -1148,20 +1266,15 @@ def cmd_invoice(g, pid, comp, args, rest):
     """Send the invoice for a completed job."""
     need(args, "Usage: invoice <WO>")
     w = find(comp["workorders"], args[0], "work order")
+    need(not w.get("contract"), "Maintenance visits are covered by the monthly contract invoice")
     need(w["status"] == "completed", "Only completed jobs can be invoiced (status: %s)" % w["status"])
-    cu = comp["customers"][w["customer"]]
-    day = g.s["day"]
-    term = 14 if cu["type"] == "consumer" else 30
-    pay_day = day + term + random.randint(-8, 5)
-    if random.random() < 0.12 or (w["satisfaction"] or 60) < 40:
-        pay_day += random.randint(15, 45)
-    iid = g.new_id("INV")
-    comp["invoices"][iid] = {"id": iid, "wo": w["id"], "customer": cu["id"], "amount": w["price"], "day": day,
-                             "due": day + term, "pay_day": max(day + 1, pay_day), "status": "sent", "reminders": 0}
+    inv = co.create_invoice(g, comp, w["customer"], w["price"], "%s %s" % (data.JOBS[w["job"]]["name"], w["id"]), wo=w["id"])
     w["status"] = "invoiced"
-    w["invoice"] = iid
-    co.sent(g, comp, cu["email"], "Invoice %s" % iid, "Please pay %s within %d days." % (money(w["price"]), term))
-    return "Invoice %s for %s sent to %s, due %s." % (iid, money(w["price"]), cu["email"], fmt_day(day + term))
+    w["invoice"] = inv["id"]
+    if (w["satisfaction"] or 60) < 40:
+        inv["pay_day"] += random.randint(15, 45)
+    cu = comp["customers"][w["customer"]]
+    return "Invoice %s sent to %s: %s + VAT = %s, due %s." % (inv["id"], cu["email"], money(w["price"]), money(inv["amount"]), fmt_day(inv["due"]))
 
 
 # ======================================================================= PURCHASING
@@ -1195,32 +1308,36 @@ def cmd_shop(g, pid, comp, args, rest):
 @cmd("Purchasing", "buy tool|vehicle|product <id> [qty]")
 def cmd_buy(g, pid, comp, args, rest):
     """Buy equipment, tools, vehicles or products for stock."""
-    need(len(args) >= 2, "Usage: buy tool <id> [qty] | buy vehicle <id> | buy product <id> [qty]")
+    kv, args = kv_args(args)
+    need(len(args) >= 2, "Usage: buy tool <id> [qty] | buy vehicle <id> | buy product <id> [qty] [supplier=..]")
     kind, key = args[0].lower(), args[1]
     qty = int(args[2]) if len(args) > 2 else 1
     need(1 <= qty <= 50, "Quantity 1-50")
     if kind == "tool":
         need(key in data.TOOLS, "Unknown tool (see 'shop tools')")
         t = data.TOOLS[key]
-        cost = t["price"] * qty
-        need(comp["cash"] >= cost, "Not enough cash (%s needed)" % money(cost))
-        po = _make_po(g, comp, "tool", key, qty, cost, t["days"], t["name"])
-        return "Ordered %s x%d for %s (%s). Delivery %s." % (t["name"], qty, money(cost), po["id"], fmt_day(po["promised"]))
+        sup = _supplier_arg(kv, "tools")
+        cost = contracts.price(g, comp, sup, t["price"] * qty) * (1 + data.VAT_RATE)
+        need(comp["cash"] >= cost, "Not enough cash (%s incl. VAT needed)" % money(cost))
+        po = _make_po(g, comp, "tool", key, qty, t["price"] * qty, t["days"], t["name"], sup=sup)
+        return "Ordered %s x%d for %s + VAT (%s). Delivery %s." % (t["name"], qty, money(po["cost"]), po["id"], fmt_day(po["promised"]))
     if kind == "vehicle":
         need(key in data.VEHICLES, "Unknown vehicle (see 'shop vehicles')")
         v = data.VEHICLES[key]
-        need(comp["cash"] >= v["price"], "Not enough cash (%s needed). Consider 'rent' or a 'loan'." % money(v["price"]))
+        sup = _supplier_arg(kv, "vehicles")
+        cost = contracts.price(g, comp, sup, v["price"]) * (1 + data.VAT_RATE)
+        need(comp["cash"] >= cost, "Not enough cash (%s incl. VAT needed). Consider 'rent' or a 'loan'." % money(cost))
         vid = g.new_id("V")
         comp["vehicles"][vid] = {"id": vid, "type": key, "status": "ordered", "rental_until": None, "bought": g.s["day"]}
-        po = _make_po(g, comp, "vehicle", key, 1, v["price"], v["days"], v["name"], vehicle=vid)
-        return "Ordered %s as %s for %s. Delivery %s (%d working days)." % (v["name"], vid, money(v["price"]), fmt_day(po["promised"]), v["days"])
+        po = _make_po(g, comp, "vehicle", key, 1, v["price"], v["days"], v["name"], vehicle=vid, sup=sup)
+        return "Ordered %s as %s for %s + VAT. Delivery %s." % (v["name"], vid, money(po["cost"]), fmt_day(po["promised"]))
     if kind == "product":
         m = find(g.s["world"]["products"], key, "product")
         need(m["status"] != "discontinued", "That product is discontinued")
         need(not credit_hold(g, comp), "Wholesaler refuses: credit hold")
-        cost = world.product_price(g, m) * qty
-        po = _make_po(g, comp, "product", m["id"], qty, cost, m["lead"], m["name"], bill=True)
-        return "Ordered %s x%d for stock (%s), %s, expected %s." % (m["name"], qty, po["id"], money(cost), fmt_day(po["promised"]))
+        sup = _supplier_arg(kv, "products")
+        po = _make_po(g, comp, "product", m["id"], qty, world.product_price(g, m) * qty, m["lead"], m["name"], bill=True, sup=sup)
+        return "Ordered %s x%d for stock from %s (%s), %s excl. VAT, expected %s." % (m["name"], qty, po["supplier"], po["id"], money(po["cost"]), fmt_day(po["promised"]))
     return "Usage: buy tool|vehicle|product <id> [qty]"
 
 
@@ -1249,7 +1366,7 @@ def cmd_sell(g, pid, comp, args, rest):
         for w in comp["workorders"].values():
             if w["vehicle"] == v["id"]:
                 w["vehicle"] = None
-        co.ledger(g, comp, price, "Sold vehicle %s" % v["id"])
+        co.ledger(g, comp, price, "Sold vehicle %s" % v["id"], pl="rev")
         return "Sold %s for %s." % (v["id"], money(price))
     need(comp["tools"].get(args[1], 0) > 0, "You don't own that tool")
     comp["tools"][args[1]] -= 1
@@ -1297,6 +1414,10 @@ def cmd_staff(g, pid, comp, args, rest):
         elif e.get("training"):
             t = e["training"]
             st = ("training until %s" if t["start"] <= day else "training from %s") % fmt_day(t["end"] if t["start"] <= day else t["start"])[4:]
+        if e.get("leaving") is not None:
+            st = c("leaving %s" % fmt_day(e["leaving"])[4:], "yellow")
+        if e.get("warnings"):
+            st += c(" (%d warning%s)" % (e["warnings"], "s" if e["warnings"] > 1 else ""), "red")
         rows.append([e["id"], e["name"], e["role"], e["skill"], " ".join(CERT_SHORT.get(x, x) for x in e["certs"]) or "-",
                      money(e["wage"]), "%d" % e["morale"], st])
     return table(["Id", "Name", "Role", "Skill", "Certificates", "Wage/mo", "Morale", "Status"], rows)
@@ -1326,25 +1447,40 @@ def cmd_hire(g, pid, comp, args, rest):
 def cmd_vacancy(g, pid, comp, args, rest):
     """Post a job advertisement (EUR 600): more candidates for two weeks."""
     need(comp["cash"] >= 600, "Not enough cash")
-    co.ledger(g, comp, -600, "Job advertisement")
+    co.ledger(g, comp, -600, "Job advertisement", pl="cost")
     comp["vacancy_until"] = g.s["day"] + 14
     co.refresh_candidates(g, comp)
     return "Job ad placed. %d candidates applied - see 'jobmarket'." % len(comp["candidates"])
 
 
-@cmd("Staff & training", "fire <E>")
+@cmd("Staff & training", "fire <E> [now|cancel]")
 def cmd_fire(g, pid, comp, args, rest):
-    """Let an employee go (one month severance)."""
-    need(args, "Usage: fire <E>")
+    """Dismiss an employee with one month notice ('now' only after 3 warnings)."""
+    need(args, "Usage: fire <E> [now|cancel]")
     e = find(comp["employees"], args[0], "employee")
-    co.ledger(g, comp, -e["wage"], "Severance %s" % e["name"])
-    del comp["employees"][e["id"]]
-    for w in comp["workorders"].values():
-        if e["id"] in w["crew"]:
-            w["crew"].remove(e["id"])
+    opt = args[1].lower() if len(args) > 1 else ""
+    if opt == "cancel":
+        need(e.get("leaving") is not None and not e.get("resigned"), "%s is not under notice from you" % e["name"])
+        e["leaving"] = None
+        e["morale"] = max(0, e["morale"] - 5)
+        return "Dismissal of %s withdrawn. They stay, but it left a mark." % e["name"]
+    need(e.get("leaving") is None, "%s already leaves on %s" % (e["name"], fmt_day(e["leaving"])))
+    if e["status"] == "pending" or opt == "now":
+        need(e["status"] == "pending" or e.get("warnings", 0) >= 3,
+             "Immediate dismissal is only allowed after 3 official warnings ('talk %s warn'). Normal notice is one month." % e["id"])
+        co.remove_employee(comp, e)
+        for other in comp["employees"].values():
+            other["morale"] = max(0, other["morale"] - 2)
+        return "%s was dismissed with immediate effect%s." % (e["name"], "" if e["status"] == "pending" else " (for repeated misconduct)")
+    e["leaving"] = g.s["day"] + data.CONTRACT_NOTICE_DAYS
+    e["resigned"] = False
+    e["morale"] = max(0, e["morale"] - 30)
     for other in comp["employees"].values():
-        other["morale"] = max(0, other["morale"] - 3)
-    return "%s has left the company. Severance %s. The team is a bit shaken." % (e["name"], money(e["wage"]))
+        if other is not e:
+            other["morale"] = max(0, other["morale"] - 3)
+    co.sent(g, comp, e["name"], "Notice of termination", "Your employment ends after the one month notice period, on %s." % fmt_day(e["leaving"]))
+    return "%s was given one month notice and leaves on %s. They keep working (with less enthusiasm) and are paid until then. ('fire %s cancel' to undo)" % (
+        e["name"], fmt_day(e["leaving"]), e["id"])
 
 
 @cmd("Staff & training", "wage <E> <amount>")
@@ -1402,7 +1538,7 @@ def cmd_train(g, pid, comp, args, rest):
         full = " (the first session was fully booked)"
     end = add_workdays(start, info["days"] - 1)
     e["training"] = {"course": course, "start": start, "end": end}
-    co.ledger(g, comp, -info["cost"], "Training %s" % e["name"])
+    co.ledger(g, comp, -info["cost"], "Training %s" % e["name"], pl="cost")
     return "%s booked on '%s' from %s to %s%s. They are unavailable for work then." % (e["name"], info["name"], fmt_day(start), fmt_day(end), full)
 
 
@@ -1443,7 +1579,7 @@ def cmd_unlock(g, pid, comp, args, rest):
     need(any(info["cert"] in e["certs"] and e["status"] == "active" for e in comp["employees"].values()),
          "You need an employee with '%s' (train or hire one)" % data.COURSES[info["cert"]]["name"])
     need(comp["cash"] >= info["license"], "Not enough cash")
-    co.ledger(g, comp, -info["license"], "License %s" % info["name"])
+    co.ledger(g, comp, -info["license"], "License %s" % info["name"], pl="cost")
     comp["licenses"][f] = add_workdays(g.s["day"], 5)
     return "License application for %s filed. Granted on %s." % (info["name"], fmt_day(comp["licenses"][f]))
 
@@ -1461,6 +1597,7 @@ def cmd_finance(g, pid, comp, args, rest):
              "Open invoices (receivable): %s   Payments to process: %s   Supplier bills: %s" % (money(rec), money(dep), money(pay)),
              "Monthly costs: %s (wages %s, vehicles %s, rent %s, interest %s)" % (
                  money(sum(mc.values())), money(mc["wages"]), money(mc["vehicles"]), money(mc["rent"]), money(mc["interest"])),
+             "Tax owed or to be filed (estimate): %s   - see 'taxes'" % money(taxes.liabilities(comp)),
              "Company valuation (public estimate): %s" % money(co.valuation(g, comp)), "", c("Recent transactions", "b")]
     for l in comp["ledger"][-15:]:
         lines.append("  %s  %12s  %s" % (fmt_day(l["day"])[4:], money(l["amount"]), l["text"]))
@@ -1555,6 +1692,7 @@ def cmd_loan(g, pid, comp, args, rest):
     need(args, "Usage: loan <amount>")
     amt = to_amount(args[0])
     lim = loan_limit(g, comp)
+    need(not taxes.overdue(comp, g.s["day"]), "The bank refuses: you have overdue tax debts.")
     need(amt <= lim, "The bank refuses: your limit is %s" % money(lim))
     comp["loan"] += amt
     co.ledger(g, comp, amt, "Bank loan")
@@ -1723,9 +1861,7 @@ def cmd_accept(g, pid, comp, args, rest):
             buyer = g.s["companies"][of["buyer"]]
             need(buyer["cash"] >= of["counter"], "Not enough cash in %s" % buyer["name"])
             g._buy_npc(buyer, biz, of["counter"], of)
-            out = "\n".join(buyer["events"])
-            buyer["events"] = []
-            return out
+            return g.take_events(buyer)
         g._transfer_company(of, of["counter"])
         return "Deal done."
     need(of["kind"] == "player" and of["target"] in mine, "That offer is not for you")
@@ -1884,3 +2020,6 @@ def cmd_say(g, pid, comp, args, rest):
     need(rest, "Usage: say <text>")
     g.out(None, c("<%s> " % g.s["players"][pid]["name"], "magenta", "b") + rest)
     return ""
+
+
+from . import commands_extra  # noqa: E402,F401  (registers contract, supplier, tax and staff commands)
