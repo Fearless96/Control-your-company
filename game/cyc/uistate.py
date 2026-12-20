@@ -87,9 +87,13 @@ def _company(g, pid, comp):
             except Exception:
                 bl = []
             w["_blockers"] = bl
-            w["_days"] = _wo_days(w)
-            if w["scheduled"] is not None:
-                w["_end"] = add_workdays(max(w["scheduled"], day) if w["status"] == "in_progress" else w["scheduled"], w["_days"] - 1)
+            from . import scheduling as sch
+            w["_hours"] = sch.hours_needed(g, comp, comp["workorders"][wid])
+            w["_days"] = max(1, int(math.ceil(w["_hours"] / float(sch.HOURS))))
+            w["_slots"] = sch.slots(g, comp, comp["workorders"][wid])
+            w["_mat"] = sch.materials_day(comp, w)
+            if w["_slots"]:
+                w["_end"] = w["_slots"][-1][0]
             for e in w["crew"]:
                 busy.setdefault(e, []).append(wid)
         wos[wid] = w

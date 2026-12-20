@@ -1,0 +1,152 @@
+"""Planning by the hour. A working day has 8 hours (08:00-16:00). A work order
+takes a number of clock hours with its crew and fills the crew's days from its
+start time on; nobody (and no van) can be planned on two jobs at the same time."""
+import math
+
+from . import data
+from .util import is_workday, fmt_day
+
+HOURS = 8          # working hours per day
+DAY_START = 8      # 08:00
+ACTIVE = ("scheduled", "in_progress")
+
+
+def clock(h):
+    return "%02d:00" % (DAY_START + h)
+
+
+def parse_time(text):
+    """'10:00', '10', '10.30' -> hour offset 0..7 (whole hours)."""
+    t = text.strip().lower().replace(".", ":")
+    try:
+        hh = int(t.split(":")[0])
+    except ValueError:
+        raise ValueError("Unknown time '%s'. Use 08:00 to 15:00" % text)
+    need_ok = DAY_START <= hh < DAY_START + HOURS
+    if not need_ok:
+        raise ValueError("Work starts between %s and %s" % (clock(0), clock(HOURS - 1)))
+    return hh - DAY_START
+
+
+def _crew(comp, wo, crew_ids=None):
+    ids = wo["crew"] if crew_ids is None else crew_ids
+    return [comp["employees"][e] for e in ids if e in comp["employees"] and comp["employees"][e]["role"] != "office"]
+
+
+def people(comp, wo, crew_ids=None):
+    """Number of people on the job (the job's usual crew size while nobody is assigned)."""
+    return len(_crew(comp, wo, crew_ids)) or max(1, data.JOBS[wo["job"]]["crew"])
+
+
+def hours_needed(g, comp, wo, crew_ids=None):
+    """Clock hours the rest of the job takes: the work hours divided by the number of people."""
+    left = max(0.0, wo["hours_total"] - wo["hours_done"])
+    if left <= 0:
+        return 0
+    return max(1, int(math.ceil(left / float(people(comp, wo, crew_ids)) - 1e-9)))
+
+
+def anchor(g, wo, start=None, hour=None):
+    """(day, hour) where the remaining work starts."""
+    today = g.s["day"]
+    if start is not None:
+        return start, (hour or 0)
+    if wo["scheduled"] is None:
+        return None
+    if wo["status"] == "in_progress" or wo["scheduled"] < today:
+        return today, 0 if wo["scheduled"] < today else wo.get("start_hour", 0)
+    return wo["scheduled"], wo.get("start_hour", 0)
+
+
+def _walk(day, h, left):
+    out = []
+    guard = 0
+    while left > 0 and guard < 400:
+        guard += 1
+        if is_workday(day) and h < HOURS:
+            take = min(HOURS - h, left)
+            out.append((day, h, h + take))
+            left -= take
+        day += 1
+        h = 0
+    return out
+
+
+def slots(g, comp, wo, crew_ids=None, start=None, hour=None):
+    """[(day, from_hour, to_hour)] the work order occupies, from its start until done."""
+    a = anchor(g, wo, start, hour)
+    if a is None:
+        return []
+    return _walk(a[0], a[1], hours_needed(g, comp, wo, crew_ids))
+
+
+def end_day(g, comp, wo):
+    s = slots(g, comp, wo)
+    return s[-1][0] if s else None
+
+
+def _busy(g, comp, wo, crew_ids, vehicle):
+    """Times the crew members and the van are planned on other work orders: day -> [(from, to, who, WO)]."""
+    out = {}
+    for other in comp["workorders"].values():
+        if other["id"] == wo["id"] or other["status"] not in ACTIVE or other["scheduled"] is None:
+            continue
+        who = [comp["employees"][e]["name"] for e in crew_ids if e in other["crew"]]
+        if vehicle and other["vehicle"] == vehicle:
+            who.append("van %s" % vehicle)          # one van can do several jobs a day, one after another
+        if not who:
+            continue
+        for d, h0, h1 in slots(g, comp, other):
+            out.setdefault(d, []).append((h0, h1, who, other["id"]))
+    return out
+
+
+def _clash(mine, busy):
+    out = []
+    for d, h0, h1 in mine:
+        for x0, x1, who, wid in busy.get(d, ()):
+            if h0 < x1 and x0 < h1:
+                out += [(w, wid, d, max(h0, x0), min(h1, x1)) for w in who]
+    return out
+
+
+def conflicts(g, comp, wo, crew_ids=None, vehicle=None, start=None, hour=None):
+    """Clashes with other planned work orders: [(who, other WO id, day, from, to)]."""
+    crew_ids = list(wo["crew"] if crew_ids is None else crew_ids)
+    vehicle = wo["vehicle"] if vehicle is None else vehicle
+    mine = slots(g, comp, wo, crew_ids, start, hour)
+    if not mine:
+        return []
+    return _clash(mine, _busy(g, comp, wo, crew_ids, vehicle))
+
+
+def describe(conf):
+    return "; ".join("%s is already planned on %s on %s %s-%s" % (who, wid, fmt_day(d), clock(h0), clock(h1))
+                     for who, wid, d, h0, h1 in conf[:3])
+
+
+def first_free(g, comp, wo, crew_ids=None, vehicle=None, from_day=None, from_hour=0):
+    """Earliest (day, hour) from which the whole job fits without clashes."""
+    crew_ids = list(wo["crew"] if crew_ids is None else crew_ids)
+    vehicle = wo["vehicle"] if vehicle is None else vehicle
+    busy = _busy(g, comp, wo, crew_ids, vehicle)
+    n = hours_needed(g, comp, wo, crew_ids) or 1
+    day = max(g.s["day"], from_day if from_day is not None else g.s["day"])
+    h = from_hour
+    for _ in range(250):
+        if is_workday(day):
+            while h < HOURS:
+                if not _clash(_walk(day, h, n), busy):
+                    return day, h
+                h += 1
+        day += 1
+        h = 0
+    return None
+
+
+def materials_day(comp, wo):
+    """Day the materials are expected (None when nothing is needed or not ordered)."""
+    if wo["materials_ready"]:
+        return None
+    po = comp["pos"].get(wo["po"]) if wo["po"] else None
+    return po["promised"] if po else None

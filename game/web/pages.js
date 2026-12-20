@@ -319,9 +319,9 @@ route(/^\/wo\/(WO\d+)$/, (id) => {
         r.status === 'quoted' ? `<button class="btn sm ok" data-run="rfq accept ${r.id}">Accept</button> <button class="btn sm" data-run="rfq decline ${r.id}">Decline</button>` : ''])))}</div>` : ''}
     </div>
     <div>${open ? `<div class="panel"><div class="panel-head"><h2>Planning</h2></div>
-      <div class="form-grid"><label class="f"><span>Start date</span><input type="date" id="woDate" value="${isoDay(w.scheduled != null ? w.scheduled : Math.max(w.promised, days))}"></label>
+      <div class="form-grid"><label class="f"><span>Start date</span><input type="date" id="woDate" value="${isoDay(w.scheduled != null ? w.scheduled : Math.max(w.promised, days))}"></label><label class="f"><span>Start time</span><select id="woTime">${[0, 1, 2, 3, 4, 5, 6, 7].map((h) => `<option value="${8 + h}:00" ${h === (w.start_hour || 0) ? 'selected' : ''}>${String(8 + h).padStart(2, '0')}:00</option>`).join('')}</select></label>
       <label class="f"><span>Vehicle</span><select id="woVeh"><option value="">(none)</option>${vals(c.vehicles).map((v) => `<option value="${v.id}" ${v.id === w.vehicle ? 'selected' : ''}>${v.id} ${esc(ST.vehicles[v.type].name)} (cargo ${ST.vehicles[v.type].cargo}${ST.vehicles[v.type].electric ? ', electric' : ''})${v.rental_until != null ? ' - rented' : ''}</option>`).join('')}</select></label></div>
-      <div class="flex" style="margin-bottom:12px"><button class="btn primary" id="woSched">${w.scheduled != null ? 'Move to this date' : 'Schedule'}</button><span class="small muted">About ${w._days} working day(s) with this crew.</span></div>
+      <div class="flex" style="margin-bottom:12px"><button class="btn primary" id="woSched">${w.scheduled != null ? 'Move' : 'Schedule'}</button><button class="btn" data-run="schedule ${id} first">First free time</button><span class="small muted">${w._hours} working hour(s) with ${w.crew.length || ST.jobs[w.job].crew} ${(w.crew.length || ST.jobs[w.job].crew) > 1 ? 'people' : 'person'} (${w.hours_total - Math.round(w.hours_done)} h of work${w.crew.length > 1 ? ' shared out' : ''}).${(w._slots || []).length ? ` Planned ${esc(fmtDay(w._slots[0][0]))} ${String(8 + w._slots[0][1]).padStart(2, '0')}:00 until ${esc(fmtDay(w._slots[w._slots.length - 1][0]))} ${String(8 + w._slots[w._slots.length - 1][2]).padStart(2, '0')}:00.` : ''}</span></div>
       <div class="section-title">Crew</div><div class="crew-pick">${techs.map((e) => {
         const on = w.crew.includes(e.id); const other = e._busy.filter((x) => x !== id);
         return `<label class="${on ? 'on' : ''}"><input type="checkbox" data-crew="${e.id}" ${on ? 'checked' : ''}><span><b>${esc(e.name)}</b><br><span class="small muted">${esc(e.role)} · ${stars(e.skill)}</span></span><span class="small ${other.length ? 't-yellow' : 'muted'}">${e.training ? 'training' : e.status !== 'active' ? esc(e.status) : other.length ? other.join(', ') : 'free'}</span></label>`;
@@ -330,7 +330,7 @@ route(/^\/wo\/(WO\d+)$/, (id) => {
       </div>` : ''}
       <div class="map-box">${miniCityMap(cu)}</div></div></div>`;
   $$('[data-crew]', pc).forEach((cb) => { cb.onchange = () => run(cb.checked ? `assign ${id} +${cb.dataset.crew}` : `unassign ${id} ${cb.dataset.crew}`); });
-  if ($('#woSched')) $('#woSched').onclick = () => { const lines = []; const v = $('#woVeh').value; if (v && v !== w.vehicle) lines.push(`vehicle ${id} ${v}`); lines.push(`schedule ${id} ${$('#woDate').value}`); run(lines); };
+  if ($('#woSched')) $('#woSched').onclick = () => { const lines = []; const v = $('#woVeh').value; if (v && v !== w.vehicle) lines.push(`vehicle ${id} ${v}`); lines.push(`schedule ${id} ${$('#woDate').value} ${$('#woTime').value}`); run(lines); };
   if ($('#woVeh')) $('#woVeh').onchange = (e) => { if (e.target.value) run(`vehicle ${id} ${e.target.value}`); };
   if ($('#woModelBtn')) $('#woModelBtn').onclick = () => run(`model ${id} ${$('#woModel').value}`);
   if ($('#orderBtn')) $('#orderBtn').onclick = async () => { const v = await form('Order materials for ' + id, [{ name: 'sup', label: 'Supplier', type: 'select', options: Object.entries(ST.suppliers).filter(([, s]) => s.sells === 'products').map(([k, s]) => [k, s.name]) }], 'Order', 'The standard wholesaler, a fast but pricey one, or a cheap but slow one. Discount contracts lower the price.'); if (v) run(`order ${id} supplier=${v.sup}`); };
@@ -359,8 +359,9 @@ async function rfqDialog(woId) {
 // ================================================================ PLANNING BOARD
 route(/^\/planning$/, () => {
   const c = co();
+  const H = 8; const clock = (h) => String(8 + h).padStart(2, '0') + ':00';
   const start = PREF.get('plan-offset', 0);
-  const days = workdays(S.day + start, 10);
+  const days = workdays(S.day + start, 5);
   // technicians first, each followed by the apprentices who work with them
   const all = vals(c.employees).filter((e) => e.role !== 'office');
   const techs = [];
@@ -368,21 +369,43 @@ route(/^\/planning$/, () => {
   all.filter((a) => a.role === 'apprentice' && !techs.includes(a)).forEach((a) => techs.push(a));
   const wos = vals(c.workorders).filter((w) => ACTIVE_WO.includes(w.status));
   const pool = wos.filter((w) => w.scheduled == null);
-  const pc = page('Planning board', `<button class="btn" id="plPrev">‹</button><button class="btn" id="plToday">Today</button><button class="btn" id="plNext">›</button>`);
-  const covers = (w, d) => w.scheduled != null && d >= w.scheduled && d <= (w._end ?? w.scheduled) && !isWeekend(d);
-  const appt = (w) => `<div class="appt s-${w.status} ${(w._blockers || []).length ? 'blocked' : ''}" draggable="true" data-wo="${w.id}" title="${esc(jobName(w.job))} - ${esc(cust(w.customer).name)}${(w._blockers || []).length ? '\n! ' + esc(w._blockers.join('\n! ')) : ''}"><span class="tm">${w.id}</span> ${esc(cust(w.customer).city)}<br>${esc(jobName(w.job))}</div>`;
-  pc.innerHTML = `<p class="small muted" style="margin-top:-6px">Drag a work order from the list onto an employee and a day to assign and schedule it. Drag a planned job onto an apprentice to add them to the crew, or onto another technician to hand it over. Apprentices who work with a technician (Staff) come along automatically. Click a job to open it.</p>
+  const pc = page('Planning board', `<button class="btn" id="plPrev">‹ Week</button><button class="btn" id="plToday">Today</button><button class="btn" id="plNext">Week ›</button>`);
+  const slotsOn = (w, d) => (w._slots || []).filter((s) => s[0] === d);
+  const appt = (w, s) => {
+    const late = w._mat != null && w._mat > s[0];
+    const tip = `${w.id} ${clock(s[1])}-${clock(s[2])}\n${jobName(w.job)} - ${cust(w.customer).name}, ${cust(w.customer).city}\nCrew: ${w.crew.map((x) => (c.employees[x] || {}).name || x).join(', ') || '-'} · van ${w.vehicle || '-'}${w._mat != null ? `\nMaterials expected ${fmtDay(w._mat)}` : ''}${(w._blockers || []).length ? '\n! ' + w._blockers.join('\n! ') : ''}`;
+    return `<div class="appt s-${w.status} ${(w._blockers || []).length ? 'blocked' : ''} ${late ? 'mat-late' : ''}" draggable="true" data-wo="${w.id}" style="left:${(s[1] / H) * 100}%;width:${((s[2] - s[1]) / H) * 100}%" title="${esc(tip)}"><span class="tm">${w.id}</span> <span class="hrs">${clock(s[1]).slice(0, 2)}-${clock(s[2]).slice(0, 2)}</span><br>${esc(cust(w.customer).city)}${late ? ' 📦' : ''}</div>`;
+  };
+  const track = (inner, attrs) => `<td class="cell" ${attrs}><div class="track">${inner}</div></td>`;
+  // deliveries: purchase orders on their promised day (late ones on today), rentals on their first day
+  const deliveries = (d) => {
+    const out = [];
+    vals(c.pos).filter((p) => p.status === 'ordered').forEach((p) => {
+      const late = p.promised < S.day; const on = late ? S.day : p.promised;
+      if (on === d) out.push(`<div class="dlv ${late ? 'late' : ''} ${p.wo ? '' : 'stock'}" title="${esc(`${p.id} from ${p.supplier}: ${p.name} x${p.qty}${p.wo ? ' for ' + p.wo : ' for stock'}${late ? '\nLate: promised ' + fmtDay(p.promised) : ''}`)}">📦 ${esc(p.wo || 'stock')} · ${esc((p.name || '').slice(0, 18))}</div>`);
+    });
+    vals(c.vehicles).filter((v) => v.status === 'reserved' && v.rental_from === d).forEach((v) => out.push(`<div class="dlv rent" title="Rental ${v.id} delivered">🚐 ${v.id} rental</div>`));
+    vals(c.vehicles).filter((v) => v.status === 'ordered').forEach((v) => { const p = vals(c.pos).find((x) => x.vehicle === v.id && x.status === 'ordered'); if (p && Math.max(p.promised, S.day) === d && !out.some((o) => o.includes(p.id))) out.push(`<div class="dlv" title="New vehicle ${v.id}">🚐 ${v.id}</div>`); });
+    vals(c.tool_rentals).filter((r) => r.status === 'booked' && r.start === d).forEach((r) => out.push(`<div class="dlv rent" title="Rental ${r.id}">🔧 ${esc(ST.tools[r.tool].name)}</div>`));
+    return out.join('');
+  };
+  const hourHead = `<div class="hours">${[0, 2, 4, 6].map((h) => `<span style="left:${(h / H) * 100}%">${8 + h}</span>`).join('')}</div>`;
+  pc.innerHTML = `<p class="small muted" style="margin-top:-6px">A working day has 8 hours (08:00-16:00). A job takes its work hours divided by the number of people on it. Drag a work order onto an employee at the hour it should start; a person or van that is already planned at that time cannot be planned again. One van can do several jobs a day, one after another. Drop a planned job on an apprentice to add them to the crew. 📦 marks a job whose materials arrive later.</p>
   <div class="plan-wrap"><div class="plan-pool"><div class="ph">To plan (${pool.length})</div>
-    ${pool.length ? sortBy(pool, (w) => w.promised).map((w) => `<div class="pool-card s-planning" draggable="true" data-wo="${w.id}"><div class="t">${w.id} · ${esc(jobName(w.job))}</div><div>${esc(cust(w.customer).name)}, ${esc(cust(w.customer).city)}</div><div class="muted">promised ${esc(fmtDay(w.promised))} · ${w.hours_total} h · crew ${ST.jobs[w.job].crew}</div>${(w._blockers || []).filter((b) => !/not scheduled|no crew|vehicle/i.test(b)).slice(0, 1).map((b) => `<div class="blocker">${esc(b)}</div>`).join('')}</div>`).join('') : '<div class="empty">Everything is planned.</div>'}</div>
-    <div class="board"><table><thead><tr><th style="width:150px">Employee</th>${days.map((d) => `<th class="${d === S.day ? 'today' : ''}">${WD[dayDate(d).getUTCDay()]} ${dayDate(d).getUTCDate()}<small>${MON[dayDate(d).getUTCMonth()]}</small></th>`).join('')}</tr></thead><tbody>
+    ${pool.length ? sortBy(pool, (w) => w.promised).map((w) => `<div class="pool-card s-planning" draggable="true" data-wo="${w.id}"><div class="t">${w.id} · ${esc(jobName(w.job))}</div><div>${esc(cust(w.customer).name)}, ${esc(cust(w.customer).city)}</div><div class="muted">promised ${esc(fmtDay(w.promised))} · ${w.hours_total} h work · ${w._hours} h with ${w.crew.length || ST.jobs[w.job].crew} ${(w.crew.length || ST.jobs[w.job].crew) > 1 ? 'people' : 'person'}</div>${w._mat != null ? `<div class="mat">📦 materials ${esc(fmtDay(w._mat))}</div>` : ''}${(w._blockers || []).filter((b) => !/not scheduled|no crew|vehicle|materials not delivered/i.test(b)).slice(0, 1).map((b) => `<div class="blocker">${esc(b)}</div>`).join('')}</div>`).join('') : '<div class="empty">Everything is planned.</div>'}</div>
+    <div class="board hourly"><table><thead><tr><th style="width:150px">Employee</th>${days.map((d) => `<th class="${d === S.day ? 'today' : ''}">${WD[dayDate(d).getUTCDay()]} ${dayDate(d).getUTCDate()} ${MON[dayDate(d).getUTCMonth()]}${hourHead}</th>`).join('')}</tr></thead><tbody>
+    <tr class="dlv-row"><td class="mech">Deliveries<span class="small">materials, stock, vans and rentals</span></td>${days.map((d) => `<td class="cell dl ${d === S.day ? 'today' : ''}">${deliveries(d)}</td>`).join('')}</tr>
     ${techs.map((e) => `<tr class="${e.role === 'apprentice' ? 'appr' : ''}"><td class="mech">${esc(e.name)}<span class="small">${esc(e.role)}<br>${stars(e.skill)}${e.role === 'apprentice' && c.employees[e.mentor] ? `<br>with ${esc(c.employees[e.mentor].name)}` : ''}</span></td>${days.map((d) => {
       const train = e.training && d >= e.training.start && d <= e.training.end;
       const away = e.status !== 'active' || (e.leaving != null && d >= e.leaving);
-      return `<td class="cell ${d === S.day ? 'today' : ''}" data-emp="${e.id}" data-day="${d}">${train ? `<div class="appt absence">training</div>` : away ? `<div class="appt absence">${esc(e.status === 'active' ? 'left' : e.status)}</div>` : ''}${wos.filter((w) => w.crew.includes(e.id) && covers(w, d)).map(appt).join('')}</td>`;
+      const inner = train ? `<div class="appt absence" style="left:0;width:100%">training</div>` : away ? `<div class="appt absence" style="left:0;width:100%">${esc(e.status === 'active' ? 'left' : e.status)}</div>` : '';
+      return track(inner + wos.filter((w) => w.crew.includes(e.id)).map((w) => slotsOn(w, d).map((s) => appt(w, s)).join('')).join(''), `data-emp="${e.id}" data-day="${d}" ${d === S.day ? 'data-today="1"' : ''}`);
     }).join('')}</tr>`).join('')}
-    <tr><td class="mech">Not assigned<span class="small">scheduled without crew</span></td>${days.map((d) => `<td class="cell" data-day="${d}">${wos.filter((w) => !w.crew.length && covers(w, d)).map(appt).join('')}</td>`).join('')}</tr>
+    <tr><td class="mech">Not assigned<span class="small">planned without crew</span></td>${days.map((d) => track(wos.filter((w) => !w.crew.length).map((w) => slotsOn(w, d).map((s) => appt(w, s)).join('')).join(''), `data-day="${d}"`)).join('')}</tr>
     </tbody></table></div></div>
-    <div class="panel" style="margin-top:14px"><h2>Vehicles</h2>${table(['Vehicle', 'Type', 'Cargo', 'Electric', 'Jobs'], vals(c.vehicles).map((v) => tr([v.id, esc(ST.vehicles[v.type].name), ST.vehicles[v.type].cargo, ST.vehicles[v.type].electric ? 'yes' : 'no', esc(wos.filter((w) => w.vehicle === v.id).map((w) => w.id + (w.scheduled != null ? ' ' + fmtDay(w.scheduled) : '')).join(', ') || '-')])))}</div>`;
+    <div class="legend small"><span><i class="lg s-scheduled"></i>planned</span><span><i class="lg s-in_progress"></i>in progress</span><span><i class="lg blocked"></i>problem</span><span><i class="lg dl"></i>delivery for a job</span><span><i class="lg dl stock"></i>delivery for stock</span><span><i class="lg dl late"></i>delivery late</span><span><i class="lg dl rent"></i>rental arrives</span></div>
+    <div class="panel" style="margin-top:14px"><h2>Vans</h2>${table(['Vehicle', 'Type', 'Cargo', ...days.map((d) => `${WD[dayDate(d).getUTCDay()]} ${dayDate(d).getUTCDate()}`)], vals(c.vehicles).map((v) => tr([v.id, esc(ST.vehicles[v.type].name), ST.vehicles[v.type].cargo,
+      ...days.map((d) => { const jobs = sortBy(wos.filter((w) => w.vehicle === v.id).flatMap((w) => slotsOn(w, d).map((s) => [s[1], `${w.id} ${clock(s[1]).slice(0, 2)}-${clock(s[2]).slice(0, 2)}`])), (x) => x[0]); return jobs.length ? jobs.map((x) => `<span class="chip">${x[1]}</span>`).join(' ') : '<span class="muted">-</span>'; })])))}</div>`;
   $('#plPrev').onclick = () => { PREF.set('plan-offset', Math.max(0, start - 7)); render(); };
   $('#plNext').onclick = () => { PREF.set('plan-offset', start + 7); render(); };
   $('#plToday').onclick = () => { PREF.set('plan-offset', 0); render(); };
@@ -390,30 +413,24 @@ route(/^\/planning$/, () => {
     el.addEventListener('dragstart', (e) => { const from = el.closest('td.cell'); e.dataTransfer.setData('text/plain', el.dataset.wo + '|' + ((from && from.dataset.emp) || '')); e.dataTransfer.effectAllowed = 'move'; });
     el.addEventListener('click', () => { location.hash = '#/wo/' + el.dataset.wo; });
   });
-  $$('td.cell', pc).forEach((td) => {
-    td.addEventListener('dragover', (e) => { e.preventDefault(); td.classList.add('over'); });
+  $$('td.cell[data-day]', pc).forEach((td) => {
+    const tr = $('.track', td);
+    const hourAt = (e) => { const r = tr.getBoundingClientRect(); return Math.max(0, Math.min(H - 1, Math.floor(((e.clientX - r.left) / r.width) * H))); };
+    td.addEventListener('dragover', (e) => { e.preventDefault(); td.classList.add('over'); tr.style.setProperty('--hl', (hourAt(e) / H) * 100 + '%'); });
     td.addEventListener('dragleave', () => td.classList.remove('over'));
     td.addEventListener('drop', (e) => {
       e.preventDefault(); td.classList.remove('over');
       const [woId, from] = e.dataTransfer.getData('text/plain').split('|'); const w = c.workorders[woId]; if (!w) return;
-      const lines = [];
       const to = td.dataset.emp; const toE = to && c.employees[to];
-      if (toE && !w.crew.includes(to)) {
-        if (toE.role === 'apprentice' || !w.crew.length) lines.push(`assign ${woId} +${to}`);     // add to the crew
-        else {
-          // hand over from one technician to another; apprentices stay unless they belonged to the old technician
-          const keep = w.crew.filter((x) => x !== from && !(from && c.employees[x] && c.employees[x].mentor === from));
-          lines.push(`assign ${woId} ${[...keep, to].join(' ')}`);
-        }
+      let crew = w.crew.slice();
+      if (toE && !crew.includes(to)) {
+        if (toE.role === 'apprentice' || !crew.length) crew.push(to);
+        else crew = [...crew.filter((x) => x !== from && !(from && c.employees[x] && c.employees[x].mentor === from)), to];
       }
-      const moved = w.scheduled == null || +td.dataset.day !== w.scheduled;
-      if (!w.vehicle && Object.keys(c.vehicles).length) {
-        const need = ST.jobs[w.job].cargo;
-        const v = sortBy(vals(c.vehicles).filter((x) => ST.vehicles[x.type].cargo >= need), (x) => ST.vehicles[x.type].cargo)[0] || vals(c.vehicles)[0];
-        lines.push(`vehicle ${woId} ${v.id}`);
-      }
-      if (moved || !lines.length) lines.push(`schedule ${woId} ${isoDay(+td.dataset.day)}`);
-      run(lines);
+      if (w.status === 'in_progress') { if (crew.join() !== w.crew.join()) run(`assign ${woId} ${crew.join(' ')}`); else toast('Work has started; you can only change the crew.', 'error'); return; }
+      let h = hourAt(e);
+      if (+td.dataset.day === S.day && td.dataset.today) h = Math.max(h, 0);
+      run(`book ${woId} ${isoDay(+td.dataset.day)} ${clock(h)} crew=${crew.join(',')} vehicle=${w.vehicle || 'auto'}`);
     });
   });
 });

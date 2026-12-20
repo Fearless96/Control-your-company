@@ -88,7 +88,9 @@ def bot_day(g, pid):
                 run(g, pid, "vehicle %s %s" % (w["id"], best))
             po = comp["pos"].get(w["po"])
             d = max(g.s["day"], po["promised"] if po else g.s["day"])
-            run(g, pid, "schedule %s +%d" % (w["id"], max(1, d - g.s["day"])))
+            out = run(g, pid, "schedule %s +%d" % (w["id"], max(1, d - g.s["day"])))
+            if "Cannot plan" in out:
+                run(g, pid, "schedule %s first" % w["id"])
             run(g, pid, "notify %s" % w["id"])
             run(g, pid, "brief %s" % w["id"])
             out = run(g, pid, "plan %s" % w["id"])
@@ -539,6 +541,50 @@ class StockAndApprentices(unittest.TestCase):
         run(g, pid, "rent small_van 3")
         v2 = [v for v in comp["vehicles"].values() if v.get("rental_until")][0]
         self.assertEqual(v2["status"], "active", "rent for N days starts today")
+
+    def test_hour_planning(self):
+        g, pid, comp = self._game()
+        from cyc import company, scheduling as sch
+        from cyc.util import add_workdays, date_of
+        tech, appr = list(comp["employees"])
+        cu = next(iter(comp["customers"]))
+        a = company.create_workorder(g, comp, cu, "elec_fusebox", None, 1, 900, g.s["day"] + 5)     # 8 hours of work
+        b = company.create_workorder(g, comp, cu, "elec_sockets", None, 1, 700, g.s["day"] + 5)     # 6 hours of work
+        for w in (a, b):
+            w["materials_ready"] = True
+        van = next(iter(comp["vehicles"]))
+        day = add_workdays(g.s["day"], 2)
+        iso = str(date_of(day))
+        # hours are divided by the number of people
+        run(g, pid, "assign %s %s solo" % (a["id"], tech))
+        self.assertEqual(sch.hours_needed(g, comp, a), 8)
+        run(g, pid, "assign %s %s %s" % (a["id"], tech, appr))
+        self.assertEqual(sch.hours_needed(g, comp, a), 4, "two people: half the time")
+        out = run(g, pid, "book %s %s 08:00 vehicle=%s" % (a["id"], iso, van))
+        self.assertIn("08:00 until", out)
+        self.assertEqual(sch.slots(g, comp, a), [(day, 0, 4)])
+        # nobody can be planned twice at the same time
+        out = run(g, pid, "book %s %s 10:00 crew=%s vehicle=%s" % (b["id"], iso, tech, van))
+        self.assertIn("Cannot plan", out)
+        self.assertIn("First free time", out)
+        self.assertIsNone(b["scheduled"], "nothing changes when it clashes")
+        # the same van can do a second job on the same day, after the first one
+        out = run(g, pid, "book %s %s 12:00 crew=%s vehicle=%s" % (b["id"], iso, tech, van))
+        self.assertNotIn("Cannot", out)
+        self.assertEqual(b["vehicle"], van)
+        self.assertEqual(sch.slots(g, comp, b)[0], (day, 4, 7), "6 work hours with 2 people = 3 hours")
+        self.assertIn("Cannot", run(g, pid, "schedule %s %s 13:00" % (a["id"], iso)))
+        out = run(g, pid, "schedule %s first" % a["id"])
+        self.assertIn("scheduled", out)
+        # both jobs are done on the planned day
+        run(g, pid, "brief %s" % a["id"]); run(g, pid, "brief %s" % b["id"])
+        run(g, pid, "notify %s" % a["id"]); run(g, pid, "notify %s" % b["id"])
+        a["informed"] = b["informed"] = True
+        for _ in range(6):
+            run(g, pid, "end")
+        self.assertEqual(b["status"], "completed", b)
+        self.assertIn(a["status"], ("completed", "in_progress"))
+        self.assertIn("08:00-16:00", COMMANDS["calendar"].__doc__)
 
 
 class GameWindow(unittest.TestCase):

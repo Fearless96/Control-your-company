@@ -1030,9 +1030,13 @@ def cmd_plan(g, pid, comp, args, rest):
         bl, crew, _ = co.wo_blockers(g, comp, w, check_day)
         if w["materials_ready"] is False and po and po["promised"] <= check_day:
             bl = [b for b in bl if not b.startswith("materials")]
-        cap = co.estimate_daily_hours(g, comp, w)
-        if cap:
-            lines.append("Estimated duration with this crew: %d working day(s)" % math.ceil((w["hours_total"] - w["hours_done"]) / cap))
+        from . import scheduling as sch
+        if w["crew"]:
+            hn = sch.hours_needed(g, comp, w)
+            lines.append("Estimated duration with this crew: %d working hours (%.1f days of 8 hours)" % (hn, hn / 8.0))
+        sl = sch.slots(g, comp, w)
+        if sl:
+            lines.append("Planned: %s %s until %s %s" % (fmt_day(sl[0][0]), sch.clock(sl[0][1]), fmt_day(sl[-1][0]), sch.clock(sl[-1][2])))
         lines.append(c("Ready to go!", "green", "b") if not bl else c("Problems on %s: %s" % (fmt_day(check_day), "; ".join(bl)), "yellow"))
     if w["delay_days"]:
         lines.append("Delay days so far: %d" % w["delay_days"])
@@ -1071,6 +1075,16 @@ def cmd_assign(g, pid, comp, args, rest):
                     if a["id"] not in crew:
                         crew.append(a["id"])
                         came.append(a["name"])
+    from . import scheduling as sch
+    if w["scheduled"] is not None:
+        # nobody can be planned on two jobs at once: drop clashing apprentices, refuse the rest
+        for name in list(came):
+            a = next(x for x in crew if comp["employees"][x]["name"] == name)
+            if sch.conflicts(g, comp, w, [x for x in crew if x != a] + [a]) and not sch.conflicts(g, comp, w, [x for x in crew if x != a]):
+                crew.remove(a)
+                came.remove(name)
+        conf = sch.conflicts(g, comp, w, crew)
+        need(not conf, "Cannot assign: %s. Plan %s at another time ('schedule %s first')." % (sch.describe(conf), w["id"], w["id"]))
     w["crew"] = crew
     w["briefed"] = False
     return "Crew of %s: %s.%s Remember to 'brief %s'." % (
@@ -1098,6 +1112,9 @@ def cmd_vehicle(g, pid, comp, args, rest):
     w = _open_wo(comp, args[0])
     v = find(comp["vehicles"], args[1], "vehicle")
     spec = data.VEHICLES[v["type"]]
+    from . import scheduling as sch
+    conf = [x for x in sch.conflicts(g, comp, w, vehicle=v["id"]) if x[0].startswith("van ")]
+    need(not conf, "Cannot use %s: %s." % (v["id"], sch.describe(conf)))
     w["vehicle"] = v["id"]
     msg = "%s will use %s (%s)." % (w["id"], v["id"], spec["name"])
     if spec["cargo"] < data.JOBS[w["job"]]["cargo"]:
@@ -1107,24 +1124,48 @@ def cmd_vehicle(g, pid, comp, args, rest):
     return msg
 
 
-@cmd("Work orders & planning", "schedule <WO> <date>")
+@cmd("Work orders & planning", "schedule <WO> <date> [HH:MM] | schedule <WO> first")
 def cmd_schedule(g, pid, comp, args, rest):
-    """Plan the start date (+N working days, YYYY-MM-DD, tomorrow, mon..fri)."""
-    need(len(args) >= 2, "Usage: schedule <WO> <+N | YYYY-MM-DD | tomorrow | mon..fri>")
+    """Plan the start (+N working days, YYYY-MM-DD, tomorrow, mon..fri) and time (08:00-15:00).
+    'first' picks the first time the crew and van are free (not before the materials arrive)."""
+    from . import scheduling as sch
+    need(len(args) >= 2, "Usage: schedule <WO> <+N | YYYY-MM-DD | tomorrow | mon..fri> [HH:MM]   |   schedule <WO> first")
     w = _open_wo(comp, args[0])
     need(w["status"] != "in_progress", "Work has already started")
-    d = parse_day(args[1], g.s["day"])
+    if args[1].lower() in ("first", "free", "auto"):
+        frm = sch.materials_day(comp, w)
+        found = sch.first_free(g, comp, w, from_day=max(g.s["day"], frm if frm is not None else g.s["day"]))
+        need(found, "No free time found in the next months for this crew and van")
+        d, h = found
+    else:
+        d = parse_day(args[1], g.s["day"])
+        h = sch.parse_time(args[2]) if len(args) > 2 else w.get("start_hour", 0)
+    return _set_schedule(g, comp, w, d, h)
+
+
+def _set_schedule(g, comp, w, d, h):
+    from . import scheduling as sch
     need(d >= g.s["day"], "That date is in the past")
     need(is_workday(d), "%s is a weekend day" % fmt_day(d))
-    changed = w["scheduled"] != d
+    conf = sch.conflicts(g, comp, w, start=d, hour=h)
+    if conf:
+        free = sch.first_free(g, comp, w, from_day=d)
+        raise GameError("Cannot plan %s on %s %s: %s.%s" % (
+            w["id"], fmt_day(d), sch.clock(h), sch.describe(conf),
+            " First free time: %s %s ('schedule %s first')." % (fmt_day(free[0]), sch.clock(free[1]), w["id"]) if free else ""))
+    changed = w["scheduled"] != d or w.get("start_hour", 0) != h
     w["scheduled"] = d
+    w["start_hour"] = h
     w["status"] = "scheduled"
     if changed:
         w["informed"] = False
         w["briefed"] = False
-    msg = "%s scheduled to start %s." % (w["id"], fmt_day(d))
+    sl = sch.slots(g, comp, w)
+    msg = "%s scheduled %s %s until %s %s (%d working hours)." % (
+        w["id"], fmt_day(d), sch.clock(h), fmt_day(sl[-1][0]) if sl else "?", sch.clock(sl[-1][2]) if sl else "", sum(x[2] - x[1] for x in sl))
     po = comp["pos"].get(w["po"]) if w["po"] else None
-    if not w["materials_ready"]:
+    job = data.JOBS[w["job"]]
+    if not w["materials_ready"] and (job["system"] or job["materials"]):
         if not po:
             msg += c(" Materials are not ordered yet!", "yellow")
         elif po["promised"] > d:
@@ -1132,6 +1173,61 @@ def cmd_schedule(g, pid, comp, args, rest):
     if d > w["promised"] + 5:
         msg += c(" That is later than you promised (%s); expect a less happy customer." % fmt_day(w["promised"]), "yellow")
     return msg + " Don't forget 'notify %s' and 'brief %s'." % (w["id"], w["id"])
+
+
+@cmd("Work orders & planning", "book <WO> <date> [HH:MM] [crew=E1,E2] [vehicle=V|auto]")
+def cmd_book(g, pid, comp, args, rest):
+    """Plan a work order in one go: crew, van, date and time. Nothing changes if anything clashes."""
+    from . import scheduling as sch, commands_stock
+    kv, args = kv_args(args)
+    need(len(args) >= 2, "Usage: book <WO> <date> [HH:MM] [crew=E1,E2] [vehicle=V]")
+    w = _open_wo(comp, args[0])
+    need(w["status"] != "in_progress", "Work has already started; change the crew with 'assign'")
+    d = parse_day(args[1], g.s["day"])
+    h = sch.parse_time(args[2]) if len(args) > 2 else 0
+    crew = list(w["crew"])
+    if "crew" in kv:
+        crew = []
+        for x in kv["crew"].split(","):
+            if x:
+                emp = find(comp["employees"], x.upper(), "employee")
+                need(emp["role"] != "office", "%s is office staff and does not install" % emp["name"])
+                if emp["id"] not in crew:
+                    crew.append(emp["id"])
+        for eid in list(crew):
+            if comp["employees"][eid]["role"] == "technician":
+                for a in commands_stock.mentees(comp, eid):
+                    if a["id"] not in crew and not sch.conflicts(g, comp, w, crew + [a["id"]], kv.get("vehicle"), d, h):
+                        crew.append(a["id"])
+    veh = w["vehicle"]
+    if kv.get("vehicle", "").lower() == "auto":
+        # the smallest van that fits and is free at that time (one van can do several jobs a day)
+        cargo = data.JOBS[w["job"]]["cargo"]
+        vans = sorted(comp["vehicles"].values(), key=lambda v: (data.VEHICLES[v["type"]]["cargo"] < cargo, data.VEHICLES[v["type"]]["cargo"], v["id"]))
+        veh = next((v["id"] for v in vans if not [x for x in sch.conflicts(g, comp, w, crew, v["id"], d, h) if x[0].startswith("van ")]),
+                   vans[0]["id"] if vans else None)
+    elif "vehicle" in kv:
+        veh = find(comp["vehicles"], kv["vehicle"].upper(), "vehicle")["id"]
+    need(d >= g.s["day"], "That date is in the past")
+    need(is_workday(d), "%s is a weekend day" % fmt_day(d))
+    conf = sch.conflicts(g, comp, w, crew, veh, d, h)
+    if conf:
+        old = (w["crew"], w["vehicle"])
+        w["crew"], w["vehicle"] = crew, veh
+        free = sch.first_free(g, comp, w, from_day=d)
+        w["crew"], w["vehicle"] = old
+        raise GameError("Cannot plan %s on %s %s: %s.%s" % (
+            w["id"], fmt_day(d), sch.clock(h), sch.describe(conf),
+            " First free time: %s %s." % (fmt_day(free[0]), sch.clock(free[1])) if free else ""))
+    if crew != w["crew"]:
+        w["crew"] = crew
+        w["briefed"] = False
+    w["vehicle"] = veh
+    out = _set_schedule(g, comp, w, d, h)
+    if crew:
+        out = "Crew: %s%s. " % (", ".join(comp["employees"][e]["name"] for e in crew),
+                                (", van %s" % veh) if veh else "") + out
+    return out
 
 
 @cmd("Work orders & planning", "brief <WO>")
@@ -1264,7 +1360,7 @@ def cmd_cancel(g, pid, comp, args, rest):
 
 @cmd("Work orders & planning", "calendar [days]", aliases=("cal",))
 def cmd_calendar(g, pid, comp, args, rest):
-    """Planning calendar for the coming working days, with double bookings marked !"""
+    """Planning calendar for the coming working days (8 working hours a day, 08:00-16:00)."""
     n = int(args[0]) if args else 10
     day = g.s["day"]
     days = []
@@ -1273,29 +1369,21 @@ def cmd_calendar(g, pid, comp, args, rest):
         if is_workday(d):
             days.append(d)
         d += 1
+    from . import scheduling as sch
     plan = {x: [] for x in days}
     for w in comp["workorders"].values():
         if w["status"] not in ("scheduled", "in_progress") or w["scheduled"] is None:
             continue
-        cap = co.estimate_daily_hours(g, comp, w) or 1
-        left = math.ceil((w["hours_total"] - w["hours_done"]) / cap)
-        for x in days:
-            if x >= w["scheduled"] and left > 0:
-                plan[x].append(w)
-                left -= 1
+        for d, h0, h1 in sch.slots(g, comp, w):
+            if d in plan:
+                plan[d].append((w, h0, h1))
     lines = [header("Calendar")]
     for x in days:
-        used = {}
-        for w in plan[x]:
-            for e in w["crew"]:
-                used[e] = used.get(e, 0) + 1
-            if w["vehicle"]:
-                used[w["vehicle"]] = used.get(w["vehicle"], 0) + 1
         items = []
-        for w in plan[x]:
-            crew = ",".join(c(e + "!", "red") if used.get(e, 0) > 1 else e for e in w["crew"]) or c("no crew", "red")
-            veh = (c(w["vehicle"] + "!", "red") if used.get(w["vehicle"], 0) > 1 else w["vehicle"]) if w["vehicle"] else c("no van", "red")
-            items.append("%s[%s|%s]" % (w["id"], crew, veh))
+        for w, h0, h1 in sorted(plan[x], key=lambda t: t[1]):
+            crew = ",".join(w["crew"]) or c("no crew", "red")
+            veh = w["vehicle"] or c("no van", "red")
+            items.append("%s %s-%s[%s|%s]" % (w["id"], sch.clock(h0)[:2], sch.clock(h1)[:2], crew, veh))
         train = [e["id"] for e in comp["employees"].values() if e.get("training") and e["training"]["start"] <= x <= e["training"]["end"]]
         deliveries = [p["id"] for p in comp["pos"].values() if p["status"] == "ordered" and p["promised"] == x]
         extra = ""

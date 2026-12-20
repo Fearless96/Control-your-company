@@ -407,3 +407,23 @@ table.lines-edit tr.textline td { background: var(--panel-2); }
 input.min-in { width: 70px; text-align: right; padding: 4px 6px; }
 .board tr.appr td.mech { padding-left: 22px; font-weight: 500; }
 .board tr.appr td.mech::before { content: '↳ '; color: var(--muted); margin-left: -14px; }
+
+/* planning board by the hour (8 working hours a day) */
+.board.hourly td.cell { padding: 0; height: 74px; }
+.board.hourly td.cell.dl { padding: 4px; height: auto; vertical-align: top; background: var(--panel-2); }
+.board.hourly .track { position: relative; height: 74px; background-image: repeating-linear-gradient(to right, transparent 0, transparent calc(12.5% - 1px), var(--line-soft) calc(12.5% - 1px), var(--line-soft) 12.5%); }
+.board.hourly td.cell.over .track::after { content: ''; position: absolute; top: 0; bottom: 0; left: var(--hl, 0); width: 12.5%; background: rgba(30, 138, 147, .25); pointer-events: none; }
+.board.hourly .appt { position: absolute; top: 5px; bottom: 5px; margin: 0; padding: 3px 4px; font-size: 10.5px; white-space: nowrap; text-overflow: ellipsis; border-right: 1px solid rgba(255,255,255,.6); }
+.board.hourly .appt .hrs { opacity: .85; font-size: 10px; }
+.board.hourly .appt.mat-late { outline: 2px dashed #f0b429; outline-offset: -2px; }
+.board.hourly th { position: sticky; padding-bottom: 18px; }
+.board.hourly th .hours { position: absolute; left: 0; right: 0; bottom: 3px; height: 12px; }
+.board.hourly th .hours span { position: absolute; font-size: 9.5px; font-weight: 400; color: var(--muted); transform: translateX(2px); }
+.dlv { background: #1c7ed6; color: #fff; border-radius: 4px; padding: 2px 6px; margin-bottom: 3px; font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: default; }
+.dlv.stock { background: #4c6ef5; } .dlv.late { background: #e8590c; } .dlv.rent { background: #0b7285; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 8px; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 5px; }
+.legend i.lg { width: 14px; height: 10px; border-radius: 2px; display: inline-block; background: var(--accent); }
+.legend i.lg.s-scheduled { background: #6a52b3; } .legend i.lg.s-in_progress { background: #d98a1c; } .legend i.lg.blocked { background: var(--panel); box-shadow: inset 4px 0 0 var(--bad); border: 1px solid var(--line); }
+.legend i.lg.dl { background: #1c7ed6; } .legend i.lg.dl.stock { background: #4c6ef5; } .legend i.lg.dl.late { background: #e8590c; } .legend i.lg.dl.rent { background: #0b7285; }
+.pool-card .mat { color: #1c7ed6; font-size: 11px; margin-top: 2px; }

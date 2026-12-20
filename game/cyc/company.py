@@ -529,13 +529,26 @@ def wo_blockers(g, comp, wo, day, used_emps=(), used_veh=(), tool_use=None, appl
 
 
 def process_work(g, comp, day):
+    """Each person, van and tool has an 8-hour day; work orders fill it from their start time."""
+    from . import scheduling as sch, commands_rental
     active = [wo for wo in comp["workorders"].values()
               if wo["status"] in ("scheduled", "in_progress") and wo["scheduled"] is not None and wo["scheduled"] <= day]
-    active.sort(key=lambda w: (w["scheduled"], int(w["id"][2:])))
-    used_emps, used_veh, tool_use = set(), set(), {}
+
+    def start_hour(wo):
+        return wo.get("start_hour", 0) if wo["scheduled"] == day else 0
+    active.sort(key=lambda w: (start_hour(w), w["scheduled"], int(w["id"][2:])))
+    busy = {}                                    # resource -> hour it is free again today
+    units = {t: [0] * q for t, q in commands_rental.tools_on(comp, day).items()}
     for wo in active:
         job = data.JOBS[wo["job"]]
-        blockers, crew, veh = wo_blockers(g, comp, wo, day, used_emps, used_veh, tool_use)
+        blockers, crew, veh = wo_blockers(g, comp, wo, day, tool_use={})
+        h0 = start_hour(wo)
+        if not blockers:
+            _, tools = world.job_requirements(g, wo["job"])
+            h0 = max([h0] + [busy.get(e["id"], 0) for e in crew] + [busy.get(veh["id"], 0)] +
+                     [min(units.get(t, [0])) for t in tools])
+            if h0 >= sch.HOURS:
+                blockers = ["the crew or van is busy on another job all day"]
         if blockers:
             wo["delay_days"] += 1
             g.company_event(comp, c("BLOCKED", "red") + " %s (%s): %s" % (wo["id"], job["name"], "; ".join(blockers)))
@@ -549,12 +562,16 @@ def process_work(g, comp, day):
             if wo["delay_days"] >= 25:
                 cancel_workorder(g, comp, wo, "The customer cancelled after %d days of delays." % wo["delay_days"])
             continue
-        _, tools = world.job_requirements(g, wo["job"])
-        for t in tools:
-            tool_use[t] = tool_use.get(t, 0) + 1
-        used_veh.add(veh["id"])
+        ids = [e["id"] for e in crew]
+        used = min(sch.HOURS - h0, sch.hours_needed(g, comp, wo, ids))
+        h1 = h0 + used
         for e in crew:
-            used_emps.add(e["id"])
+            busy[e["id"]] = h1
+        busy[veh["id"]] = h1
+        for t in tools:
+            u = units.get(t)
+            if u:
+                u[u.index(min(u))] = h1
         first = wo["status"] == "scheduled"
         if first:
             wo["status"] = "in_progress"
@@ -564,10 +581,11 @@ def process_work(g, comp, day):
                 wo["delay_days"] += 1
                 g.company_event(comp, c("LOST DAY", "yellow") + " %s: the customer was not home - nobody told them you were coming (use 'notify')." % wo["id"])
                 continue
-        expected = estimate_daily_hours(g, comp, wo, crew)
+        # every person on the job does one hour of work per hour on site (the work is shared out)
+        expected = float(used) * len(crew)
         hours = 0.0
         for e in crew:
-            own = estimate_daily_hours(g, comp, wo, [e])
+            own = float(used)
             real = own * (0.5 if e.get("slacking") else 1.0) * (0.85 if e.get("leaving") else 1.0)
             e["perf"] = (e.get("perf", []) + [[day, round(own, 2), round(real, 2)]])[-15:]
             hours += real
@@ -580,7 +598,7 @@ def process_work(g, comp, day):
         if first and not wo["briefed"]:
             hours *= 0.5
             wo["briefed"] = True
-            g.company_event(comp, c("SLOW START", "yellow") + " %s: the crew was not briefed and lost half a day figuring out the job (use 'brief')." % wo["id"])
+            g.company_event(comp, c("SLOW START", "yellow") + " %s: the crew was not briefed and lost half their time figuring out the job (use 'brief')." % wo["id"])
         wo["hours_done"] += hours
         ids = {x["id"] for x in crew}
         for e in crew:
@@ -593,7 +611,8 @@ def process_work(g, comp, day):
         if wo["hours_done"] >= wo["hours_total"]:
             complete_workorder(g, comp, wo, crew, day)
         else:
-            g.company_event(comp, "%s: worked %.1f h, %d%% done." % (wo["id"], hours, 100 * wo["hours_done"] / wo["hours_total"]), minor=True)
+            g.company_event(comp, "%s: worked %s-%s, %.1f h of work, %d%% done." % (
+                wo["id"], sch.clock(h0), sch.clock(h1), hours, 100 * wo["hours_done"] / wo["hours_total"]), minor=True)
 
 
 def complete_workorder(g, comp, wo, crew, day):

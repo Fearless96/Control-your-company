@@ -24,7 +24,7 @@ The game opens in its own window, built on our FieldPlan work order app with a t
 
 - A sidebar with every part of your company: dashboard, mail, requests, calculations, quotes, customers, work orders, planning board, purchasing, staff, technical fields, contracts, finance, bank and taxes.
 - **Drawn maps**: the country map of Kaldoria with coast, rivers, lakes, forests, roads, your HQ and the other players, and a street plan of every city with its districts, houses, apartment blocks, offices, parks and your customers. Scroll to zoom, drag to move, click a city or a customer.
-- **Planning board**: drag a work order onto an employee and a day. The crew, a van that fits and the start date are set for you.
+- **Planning board**: one week with an 8-hour timeline per person. Drag a work order onto an employee at the hour it should start; the crew, a free van that fits and the start time are set for you, and taken time slots are refused. A Deliveries row shows in colour when materials, stock, vans and rentals arrive, and jobs whose materials come later are marked.
 - **Calculation editor**: change quantities, costs and prices in the lines, set the rate, markup, discount, start date and how long the price is valid.
 - Buttons for everything, plus a command line at the top that accepts every text command (`Console` shows the full output).
 - Light and dark mode, and reports at the end of each day.
@@ -52,6 +52,7 @@ The window uses Edge or Chrome in app mode if they are installed, otherwise your
   - Call the bank (`bank talk`) to postpone the hearing, pause payments, raise your overdraft or restructure your debt.
 - **The Republic of Kaldoria**: a made-up country with 16 cities. Each city has districts, streets, houses, apartment blocks, offices and industrial estates (`map`, `map <city>`). Customers live at real addresses in it. High floors and city-centre parking take extra time on site.
 - **Work orders & planning**: accepted quotes become work orders. `order` the materials, `assign` a crew, pick a `vehicle`, `schedule` the date, `notify` the customer and `brief` the crew. Check the `plan` and the `calendar`.
+- **Planning by the hour**: a working day has 8 hours (08:00-16:00). A job takes its work hours divided by the number of people on it (a 6-hour job with two people takes 3 hours). Plan the start time too (`schedule WO1 2027-02-03 10:00`). A person or van that is already planned at that time cannot be planned again: the game tells you the first free time (`schedule WO1 first`). One van can do several jobs a day, one after another. `book WO1 <date> <time> crew=E1,E2 vehicle=auto` plans everything in one go.
 - **Real lead times**: products take 2–42 working days to arrive, vehicles 3–14 weeks, courses start on Mondays, new hires have a notice period, and suppliers are sometimes late.
 - **Contacts**: an inbox and outbox, e-mail templates, phone calls to customers and workers, cold calling (`prospect`), `advertise`, and your own customer records with addresses and contact details (`customer add`).
 - **Purchasing**: tools, equipment, vehicles (buy or rent) and products for stock.
