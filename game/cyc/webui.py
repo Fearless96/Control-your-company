@@ -18,6 +18,14 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
+STATIC_TYPES = {
+    ".html": "text/html", ".htm": "text/html", ".js": "text/javascript",
+    ".mjs": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml",
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".gif": "image/gif", ".ico": "image/x-icon", ".json": "application/json",
+    ".woff": "font/woff", ".woff2": "font/woff2", ".txt": "text/plain",
+}
+
 from . import VERSION, GAME_NAME, data, storage, net, uistate, updater
 from .engine import Game
 
@@ -294,7 +302,11 @@ def make_handler(app):
             full = os.path.normpath(os.path.join(WEB_DIR, rel))
             if not full.startswith(os.path.normpath(WEB_DIR) + os.sep) or not os.path.isfile(full):
                 return self._send(404, {"error": "not found"})
-            ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+            ext = os.path.splitext(full)[1].lower()
+            # Fixed types first: on Windows mimetypes reads the registry, where
+            # .js is often "text/plain", and the window then refuses to run it.
+            ctype = (STATIC_TYPES.get(ext) or mimetypes.guess_type(full)[0]
+                     or "application/octet-stream")
             if ctype.startswith("text/") or ctype in ("application/javascript", "image/svg+xml"):
                 ctype += "; charset=utf-8"
             with open(full, "rb") as fh:

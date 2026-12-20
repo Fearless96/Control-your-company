@@ -477,6 +477,18 @@ class GameWindow(unittest.TestCase):
         self.assertIn(b"Control your Company", page)
         for f in ("/core.js", "/pages.js", "/maps.js", "/app.css", "/icon.svg"):
             self.assertEqual(self._call(app, f)[0], 200, f)
+        # Windows may map .js to text/plain in the registry: the window would stay empty.
+        import mimetypes
+        import urllib.request
+        old = mimetypes.guess_type
+        mimetypes.guess_type = lambda *a, **k: ("text/plain", None)
+        try:
+            base = app.url.split("/?")[0]
+            for f, want in (("/core.js", "text/javascript"), ("/app.css", "text/css"), ("/index.html", "text/html")):
+                with urllib.request.urlopen(base + f, timeout=30) as r:
+                    self.assertTrue(r.headers["Content-Type"].startswith(want), (f, r.headers["Content-Type"]))
+        finally:
+            mimetypes.guess_type = old
         self.assertEqual(self._call(app, "/../cyc/engine.py")[0], 404)
         self.assertEqual(self._call(app, "/api/home", token=False)[0], 403, "the key is required")
         code, home = self._call(app, "/api/home")
