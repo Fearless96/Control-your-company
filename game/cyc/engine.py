@@ -1766,16 +1766,21 @@ def cmd_payments(g, pid, comp, args, rest):
     out.append(table(["Id", "Invoice", "Amount", "Received"], [[d["id"], d["invoice"], money(d["amount"]), fmt_day(d["day"])[4:]] for d in comp["deposits"].values()])
                if comp["deposits"] else "none")
     out.append(header("Open invoices"))
-    from . import commands_collect
+    from . import commands_collect, commands_court
     rows = []
     for i in comp["invoices"].values():
         if i["status"] == "sent":
             late = g.s["day"] > i["due"]
             rows.append([i["id"], comp["customers"][i["customer"]]["name"][:22], money(i["amount"]),
                          c(fmt_day(i["due"])[4:], "red") if late else fmt_day(i["due"])[4:], i["reminders"],
+                         c("court %s" % i["id"], "red") if not commands_court.why_not(g, i) else
                          c("collect %s" % i["id"], "red") if not commands_collect.why_not(g, i) else ""])
         elif i["status"] == "collector":
             rows.append([i["id"], comp["customers"][i["customer"]]["name"][:22], money(i["amount"]), fmt_day(i["due"])[4:], i["reminders"], "with debt collector"])
+        elif i["status"] == "court":
+            from . import commands_court
+            rows.append([i["id"], comp["customers"][i["customer"]]["name"][:22], money(i["court"]["total"] - i["court"]["paid"]), fmt_day(i["due"])[4:], i["reminders"],
+                         "court: " + i["court"]["status"]])
     out.append(table(["Invoice", "Customer", "Amount", "Due", "Reminders", ""], rows) if rows else "none")
     return "\n".join(out)
 
@@ -2166,3 +2171,4 @@ from . import commands_bank  # noqa: E402,F401  (bank, calculations, RFQs and ma
 from . import commands_stock  # noqa: E402,F401  (stock room and apprentice pairing)
 from . import commands_rental  # noqa: E402,F401  (renting vans and equipment for a period)
 from . import commands_collect  # noqa: E402,F401  (debt collection)
+from . import commands_court  # noqa: E402,F401  (court cases)

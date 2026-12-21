@@ -117,11 +117,12 @@ def _company(g, pid, comp):
     out["_credit_hold"] = co.credit_hold(g, comp)
     from . import commands_stock
     out["_stock"] = commands_stock.overview(g, comp)
-    from . import commands_collect
+    from . import commands_collect, commands_court
     invs = {}
     for iid, inv in comp["invoices"].items():
-        if inv["status"] in ("sent", "collector"):
-            inv = dict(inv, _ignored=commands_collect.ignored(inv, g.s["day"]), _collect=commands_collect.why_not(g, inv))
+        if inv["status"] in ("sent", "collector", "partly paid", "written off"):
+            inv = dict(inv, _ignored=commands_collect.ignored(inv, g.s["day"]), _collect=commands_collect.why_not(g, inv),
+                       _court=commands_court.why_not(g, inv), _owed=commands_court.outstanding(inv))
         invs[iid] = inv
     out["invoices"] = invs
     out["_alerts"] = _alerts(g, pid)

@@ -645,12 +645,15 @@ route(/^\/contracts$/, () => {
 // ================================================================ FINANCE
 route(/^\/finance$/, () => {
   const c = co();
-  const rec = vals(c.invoices).filter((i) => i.status === 'sent' || i.status === 'collector');
+  const rec = vals(c.invoices).filter((i) => i.status === 'sent' || i.status === 'collector' || (['partly paid', 'written off'].includes(i.status) && !(i._court || []).length));
+  const cases = sortBy(vals(c.invoices).filter((i) => i.court), (i) => -idNum(i.id));
+  const owed = (i) => (i.court ? i.court.total - i.court.paid : i._owed != null ? i._owed : i.amount);
+  const courtBtn = (i) => { const why = i._court || ['not possible']; return `<button class="btn sm ${why.length ? '' : 'danger'}" ${why.length ? `disabled title="${esc('Court: ' + why.join('; '))}"` : ''} data-run="court ${i.id}" data-confirm="Take ${i.id} (${money(owed(i))}) to court? You pay the court fee now (${money(owed(i) <= 2500 ? 125 : owed(i) <= 12500 ? 300 : 600)}); the customer has to pay it back with the claim and interest.">Court</button>`; };
   const bills = vals(c.bills).filter((b) => b.status === 'unpaid');
   const mc = c._monthly;
   const pc = page('Finance', `${Object.keys(c.deposits).length ? `<button class="btn primary" data-run="process all">Process ${Object.keys(c.deposits).length} payment(s)</button>` : ''}${bills.length ? `<button class="btn" data-run="pay all">Pay all bills</button>` : ''}`);
   pc.innerHTML = `<div class="grid4" style="margin-bottom:14px"><div class="kpi ${c.cash < 0 ? 'bad' : ''}"><div class="v">${money(c.cash)}</div><div class="l">Cash</div></div>
-      <div class="kpi"><div class="v">${money(rec.reduce((a, i) => a + i.amount, 0))}</div><div class="l">To receive (${rec.length})</div></div>
+      <div class="kpi"><div class="v">${money(rec.reduce((a, i) => a + owed(i), 0) + cases.filter((i) => i.court.status !== 'done').reduce((a, i) => a + owed(i), 0))}</div><div class="l">To receive (${rec.length + cases.filter((i) => i.court.status !== 'done').length})</div></div>
       <div class="kpi ${c._credit_hold ? 'bad' : ''}"><div class="v">${money(bills.reduce((a, b) => a + b.amount, 0))}</div><div class="l">Bills to pay (${bills.length})</div>${c._credit_hold ? '<div class="s t-red">Credit hold: suppliers stop delivering</div>' : ''}</div>
       <div class="kpi"><div class="v">${money(Object.values(mc).reduce((a, b) => a + b, 0))}</div><div class="l">Monthly costs</div><div class="s">wages ${money(mc.wages)} · vehicles ${money(mc.vehicles)} · rent ${money(mc.rent)} · interest ${money(mc.interest)}</div></div></div>
     ${Object.keys(c.deposits).length ? `<div class="panel"><h2>Received payments to process</h2>${table(['Payment', 'Invoice', 'Amount', 'Received'], vals(c.deposits).map((d) => tr([d.id, d.invoice, { r: money(d.amount) }, esc(fmtDay(d.day))])))}</div>` : ''}
@@ -658,11 +661,35 @@ route(/^\/finance$/, () => {
       S.day > i.due ? `<b class="t-red">${esc(fmtDay(i.due))}</b><br><span class="small t-red">${S.day - i.due} days overdue</span>` : esc(fmtDay(i.due)),
       { r: i.reminders ? `${i.reminders}${i._ignored ? `<br><span class="small t-red">${i._ignored} ignored</span>` : ''}` : '0' },
       i.status === 'collector' ? `<span class="badge warning" title="Expected news around ${esc(fmtDay(i.collector.outcome_day))}">with debt collector</span>`
-        : (S.day >= i.due - 2 ? `<button class="btn sm" data-run="remind ${i.id}">Remind</button> ` : '') + (S.day > i.due ? `<button class="btn sm ${(i._collect || []).length ? '' : 'danger'}" ${(i._collect || []).length ? `disabled title="${esc('Not yet: ' + i._collect.join('; '))}"` : ''} data-run="collect ${i.id}" data-confirm="Hand ${i.id} (${money(i.amount)}) to the debt collector? File fee €45, they keep 10% of what they recover. The customer will not be happy.">Debt collector</button>` : '')])), { empty: 'No open invoices.' })}
-      <p class="small muted">You can send the debt collector when an invoice is more than 7 days overdue and the customer ignored 3 reminders (they get 2 days to react to each one).</p></div>
+        : i.status !== 'sent' ? `${badge('warning', i.status)} ${courtBtn(i)}`
+        : (S.day > i.due + 25 ? courtBtn(i) + ' ' : '') + (S.day >= i.due - 2 ? `<button class="btn sm" data-run="remind ${i.id}">Remind</button> ` : '') + (S.day > i.due ? `<button class="btn sm ${(i._collect || []).length ? '' : 'danger'}" ${(i._collect || []).length ? `disabled title="${esc('Not yet: ' + i._collect.join('; '))}"` : ''} data-run="collect ${i.id}" data-confirm="Hand ${i.id} (${money(i.amount)}) to the debt collector? File fee €45, they keep 10% of what they recover. The customer will not be happy.">Debt collector</button>` : '')])), { empty: 'No open invoices.' })}
+      <p class="small muted">You can send the debt collector when an invoice is more than 7 days overdue and the customer ignored 3 reminders (they get 2 days to react to each one). More than 25 days overdue, or when the debt collector could not recover it all, you can take it to court: the judge orders the customer to pay, and you agree how much they pay per week.</p></div>
     <div class="panel"><h2>Bills</h2>${table(['Bill', 'From', 'For', 'Amount', 'Due', ''], sortBy(bills, (b) => b.due).map((b) => tr([b.id, esc(b.supplier), esc(b.po || ''), { r: money(b.amount) }, S.day > b.due ? `<b class="t-red">${esc(fmtDay(b.due))}</b>` : esc(fmtDay(b.due)), `<button class="btn sm" data-run="pay ${b.id}">Pay</button>`])), { empty: 'No unpaid bills.' })}</div></div>
+    ${cases.length ? `<div class="panel"><h2>Court cases</h2>${table(['Invoice', 'Customer', 'Owed', 'Paid', 'Per week', 'Next', 'Status', ''], cases.map((i) => { const k = i.court;
+      const st = { filed: badge('scheduled', 'hearing ' + fmtDay(k.hearing)), judgment: badge('warning', 'judgment: agree payments'), plan: badge('active', 'payment plan'), done: badge(i.status === 'paid' ? 'paid' : 'warning', i.status === 'paid' ? 'paid off' : i.status) }[k.status] || badge(k.status);
+      return tr([i.id, esc(cust(i.customer).name), { r: money(k.total) }, { r: money(k.paid) }, { r: k.weekly ? money(k.weekly) : k.status === 'judgment' ? `<span class="muted">offer ${money(k.offer)}</span>` : '-' },
+        k.status === 'plan' ? esc(fmtDay(k.next_pay)) + (k.missed ? ' <span class="t-red small">missed ' + k.missed + '</span>' : '') : '-', st,
+        k.status === 'judgment' ? `<button class="btn sm primary" data-court="${i.id}">Discuss payments</button>` : '']); }))}</div>` : ''}
     <div class="panel"><h2>Transactions</h2>${table(['Date', 'Amount', 'Description'], c.ledger.slice().reverse().slice(0, 60).map((l) => tr([esc(fmtDay(l.day)), { r: `<span class="${l.amount < 0 ? 't-red' : 't-green'}">${money2(l.amount)}</span>` }, esc(l.text)])))}</div>`;
 });
+
+/* Agree with the customer how much they pay per week after the judgment. */
+function courtDialog(id, note = '') {
+  const i = co().invoices[id]; const k = i && i.court;
+  if (!k || k.status !== 'judgment') { if (note) toast(note, 'ok'); return; }
+  const cu = cust(i.customer);
+  const weeks = (x) => Math.ceil((k.total - k.paid) / x);
+  modal({ title: `Payment plan ${id} - ${cu.name}`,
+    body: `${note ? `<div class="update-note">${esc(note)}</div>` : ''}<p>The judge ruled that <b>${esc(cu.name)}</b> has to pay <b>${money(k.total)}</b> (claim ${money(k.claim)} + court fee ${money(k.fee)} + interest ${money(k.interest)}).</p>
+      <p>They offer <b>${money(k.offer)} per week</b> (about ${weeks(k.offer)} weeks). Ask for more, accept, or let the judge decide${k.rounds ? '' : ' after you tried to agree'}. Round ${k.rounds} of 3.</p>
+      <label class="f"><span>You ask per week (€)</span><input type="number" id="ctAsk" min="1" step="5" value="${Math.round(k.offer * 1.5 / 5) * 5}"></label><div class="small muted" id="ctWeeks"></div>`,
+    onOpen: (bg) => { const upd = () => { const v = +$('#ctAsk', bg).value; $('#ctWeeks', bg).textContent = v > 0 ? `That is paid off in about ${weeks(v)} weeks.` : ''; }; $('#ctAsk', bg).oninput = upd; upd(); },
+    buttons: [
+      ...(k.rounds ? [{ label: 'Let the judge decide (€50)', onClick: async (close) => { close(); await run(`court ${id} judge`); } }] : []),
+      { label: `Accept ${money(k.offer)}/week`, cls: 'ok', onClick: async (close) => { close(); await run(`court ${id} accept`); } },
+      { label: 'Ask', cls: 'primary', onClick: async (close, bg) => { const v = +$('#ctAsk', bg).value; if (!(v > 0)) return; close(); const r = await run(`court ${id} ask ${v}`, { show: 'none' }); if (r) courtDialog(id, plain(r.out)); } }] });
+}
+document.addEventListener('click', (e) => { const b = e.target.closest('[data-court]'); if (b) courtDialog(b.dataset.court); });
 
 // ================================================================ BANK
 route(/^\/bank$/, () => {

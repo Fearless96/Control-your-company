@@ -660,6 +660,77 @@ class StockAndApprentices(unittest.TestCase):
 
 
 class DebtCollection(unittest.TestCase):
+    def _unpaid(self, seed=5):
+        random.seed(seed)
+        g = Game(mode="single")
+        pid = g.add_player("D")
+        g.connected = {pid}
+        g.create_company_for(pid, "Court BV", "electrical", "Brightwater")
+        comp = g.active(pid)
+        from cyc import company
+        cu = next(k for k, v in comp["customers"].items() if not v.get("company"))
+        inv = company.create_invoice(g, comp, cu, 2000, "Work")
+        inv["ignores"] = 99
+        inv["pay_day"] = g.s["day"] + 10000
+        return g, pid, comp, inv
+
+    def test_court_and_weekly_payment_plan(self):
+        g, pid, comp, inv = self._unpaid()
+        self.assertIn("25 days overdue", run(g, pid, "court %s" % inv["id"]))
+        while g.s["day"] <= inv["due"] + 25:
+            run(g, pid, "end")
+        cash = comp["cash"]
+        out = run(g, pid, "court %s" % inv["id"])
+        self.assertIn("taken to court", out)
+        k = inv["court"]
+        self.assertEqual(inv["status"], "court")
+        self.assertEqual(comp["cash"], cash - k["fee"])
+        self.assertAlmostEqual(k["total"], k["claim"] + k["fee"] + k["interest"], places=2)
+        while k["status"] == "filed":
+            run(g, pid, "end")
+        self.assertEqual(k["status"], "judgment")
+        self.assertTrue(any("JUDGMENT" in strip(m["subject"].upper()) for m in comp["inbox"]))
+        offer = k["offer"]
+        out = run(g, pid, "court %s ask %d" % (inv["id"], k["cap"] * 10))
+        self.assertIn("too much", out)
+        self.assertGreater(k["offer"], offer)
+        run(g, pid, "court %s ask %d" % (inv["id"], k["cap"]))        # within what they can pay
+        self.assertEqual(k["status"], "plan")
+        self.assertEqual(k["weekly"], k["cap"])
+        k["miss_chance"] = 0
+        start = comp["cash"]
+        for _ in range(8):
+            run(g, pid, "end")
+        self.assertGreater(k["paid"], 0)
+        self.assertGreater(comp["cash"], start - 5000)
+        for _ in range(200):
+            if k["status"] == "done":
+                break
+            run(g, pid, "end")
+        self.assertEqual(inv["status"], "paid")
+        self.assertAlmostEqual(k["paid"], k["total"], places=2)
+
+    def test_court_judge_and_bailiff(self):
+        g, pid, comp, inv = self._unpaid(seed=8)
+        g.s["day"] = inv["due"] + 30
+        k = None
+        run(g, pid, "court %s" % inv["id"])
+        k = inv["court"]
+        k["settles"] = False
+        while k["status"] == "filed":
+            run(g, pid, "end")
+        self.assertIn("The judge set", run(g, pid, "court %s judge" % inv["id"]))
+        self.assertEqual(k["status"], "plan")
+        self.assertGreaterEqual(k["weekly"], k["offer"])
+        k["miss_chance"] = 1.0         # never pays: after two missed weeks the bailiff comes
+        for _ in range(20):
+            if k["status"] == "done":
+                break
+            run(g, pid, "end")
+        self.assertEqual(k["status"], "done")
+        self.assertIn(inv["status"], ("paid", "written off"))
+        self.assertIn(inv["id"], run(g, pid, "courtcases"))
+
     def test_debt_collector(self):
         random.seed(5)
         g = Game(mode="single")

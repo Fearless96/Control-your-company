@@ -791,8 +791,9 @@ def company_day(g, comp, day):
         elif inv["status"] == "sent" and day == inv["due"] + 1:
             g.company_event(comp, c("OVERDUE", "yellow") + " Invoice %s is past due. Send a reminder: 'remind %s'." % (inv["id"], inv["id"]))
     # debt collection
-    from . import commands_collect
+    from . import commands_collect, commands_court
     commands_collect.daily(g, comp, day)
+    commands_court.daily(g, comp, day)
     office = has_office(comp, day)
     if office and comp["deposits"]:
         total = sum(d["amount"] for d in comp["deposits"].values())
