@@ -18,6 +18,18 @@ Get the latest `ControlYourCompany-x.y.z.zip` from the
 
 Saved games are kept outside the program folder and are only deleted if you say so when uninstalling.
 
+### Android
+
+Download `ControlYourCompany-Android.apk` from the
+[Releases page](https://github.com/Fearless96/Control-your-company/releases) on your phone or tablet and open it.
+Android asks once to allow installing apps from your browser or file manager; allow it and tap *Install*.
+Android 7 or newer, about 12 MB.
+
+The Android app is the same game with the same window, laid out for a small screen.
+It runs completely on the phone (the Python game engine runs in [Pyodide](https://pyodide.org)), works offline and is single player
+(hosting or joining multiplayer games needs the computer version). Games are saved on the phone.
+Uninstalling the app deletes its saves.
+
 ## The game window
 
 The game opens in its own window, built on our FieldPlan work order app with a teal and amber colour scheme:
@@ -101,7 +113,18 @@ To release a new version:
 2. Raise the number in `game/VERSION`.
 3. Push to `main`.
 
-GitHub Actions then runs the tests on Windows, macOS and Linux and publishes a new release with the installer zip. Every installed copy updates itself the next time it starts.
+GitHub Actions then runs the tests on Windows, macOS and Linux and publishes a new release with the installer zip and the Android app. Every installed copy updates itself the next time it starts.
+
+The Android app updates itself the same way: at start it checks `game/VERSION`, downloads the new game files in the background and offers *Restart now*.
+A new APK is only needed when the Android app itself changes (`android/`); then raise `apk` in `android/app.json` and the app shows a *Download* button that opens the release.
+The APK in `android/release` is signed with the project's signing key, which is not in this repository. Rebuild it with:
+
+```bash
+ANDROID_HOME=~/Android/Sdk PYODIDE_DIR=path/to/pyodide/package \
+ANDROID_KEYSTORE=cyc-release.jks ANDROID_KEYSTORE_PASS=... python3 tools/build_apk.py
+```
+
+or store the key as the repository secrets `ANDROID_KEYSTORE_B64` (base64 of the file) and `ANDROID_KEYSTORE_PASS`; the release workflow then builds the APK itself.
 
 ## Development
 

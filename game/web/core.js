@@ -20,6 +20,7 @@ const PREF = { get: (k, d) => { try { const v = localStorage.getItem('cyc-' + k)
 
 // ---------------------------------------------------------------- server
 async function api(method, url, body) {
+  if (window.CYC_BRIDGE) return window.CYC_BRIDGE.request(method, url, body);   // Android app
   const init = { method, headers: { 'X-Token': KEY || '' } };
   if (body !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
   let res;
@@ -195,7 +196,9 @@ async function renderHome(tab) {
   if (HOME.session) return enterGame();
   tab = tab || (HOME.saves.length ? 'load' : 'new');
   const st = HOME.settings;
-  const tabs = [['new', 'New game'], ['load', 'Load'], ['host', 'Host multiplayer'], ['join', 'Join'], ['settings', 'Settings']];
+  const phone = HOME.platform === 'android';
+  const tabs = [['new', 'New game'], ['load', 'Load'], ['host', 'Host multiplayer'], ['join', 'Join'], ['settings', 'Settings']].filter(([k]) => !phone || !['host', 'join'].includes(k));
+  if (phone && ['host', 'join'].includes(tab)) tab = 'new';
   const fieldOpts = Object.entries(HOME.fields).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('');
   const cityOpts = HOME.cities.map((c) => `<option ${c === HOME.default_city ? 'selected' : ''}>${esc(c)}</option>`).join('');
   const singleSaves = HOME.saves.filter((s) => !s.name.startsWith('mp_'));
@@ -217,7 +220,7 @@ async function renderHome(tab) {
       <div class="grid2"><label class="f"><span>Host address</span><input name="host" value="${esc(st.last_host || '')}" placeholder="192.168.1.20"></label><label class="f"><span>Port</span><input name="port" value="${esc(st.port || 47474)}"></label></div>
       <button class="btn primary lg" style="width:100%" data-go="join">Join game</button>`;
   if (tab === 'settings') body = `<label class="check"><input type="checkbox" name="auto_update" ${st.auto_update ? 'checked' : ''}> Update automatically when the game starts</label>
-      <label class="f" style="margin-top:10px"><span>Default multiplayer port</span><input name="port" value="${esc(st.port || 47474)}"></label>
+      ${phone ? '<p class="small muted" style="margin-top:10px">Multiplayer is only available in the computer version.</p>' : `<label class="f" style="margin-top:10px"><span>Default multiplayer port</span><input name="port" value="${esc(st.port || 47474)}"></label>`}
       <div class="flex"><button class="btn primary" data-go="settings">Save settings</button><button class="btn" data-go="check">Check for updates</button></div><div id="updres" class="small muted" style="margin-top:8px"></div>`;
   const upd = HOME.update && HOME.update.newer ? `<div class="update-note">Version ${esc(HOME.update.remote)} is available (you have ${esc(HOME.version)}). <button class="btn sm primary" data-go="install">Install now</button></div>` : '';
   $('#app').innerHTML = `<div class="login"><div class="box wide">
@@ -242,7 +245,7 @@ async function homeAction(what, o, btn) {
     if (what === 'quit') { await api.post('quit'); document.body.innerHTML = '<div class="login"><div class="box"><div class="logo">Control your Company</div><p>The game was saved and closed. You can close this window.</p></div></div>'; setTimeout(() => window.close(), 400); return; }
     if (what === 'settings') { await api.post('settings', { auto_update: o.auto_update, port: o.port }); toast('Settings saved', 'ok'); return; }
     if (what === 'check') { const r = await api.get('update/check'); $('#updres').textContent = r.remote == null ? 'Could not reach GitHub.' : r.newer ? `Version ${r.remote} is available.` : `You have the latest version.`; if (r.newer) renderHome('settings'); return; }
-    if (what === 'install') { toast('Downloading the update…'); await api.post('update/install'); document.body.innerHTML = '<div class="login"><div class="box"><p>Updated. The game restarts - this window can be closed.</p></div></div>'; return; }
+    if (what === 'install') { toast('Downloading the update…'); await api.post('update/install'); document.body.innerHTML = `<div class="login"><div class="box"><p>${HOME.platform === 'android' ? 'Updated. The game restarts…' : 'Updated. The game restarts - this window can be closed.'}</p></div></div>`; return; }
     await api.post(what, o);
     await enterGame();
   } catch (e) { fail(e); } finally { if (btn) btn.disabled = false; }

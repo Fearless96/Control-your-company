@@ -21,9 +21,10 @@
       a.innerHTML = '<div style="max-width:620px;margin:80px auto;padding:24px;border-radius:10px;background:#fff;color:#1b2b2e;font:15px/1.5 system-ui,sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.25)"><h2 style="margin:0 0 8px;color:#1b4a52">The game window could not start</h2><p>' + String(msg).replace(/[<>&]/g, '') + '</p><p>Close this window and start the game again. If it keeps happening, start it with <b>--text</b> to play the text version, and report this message.</p></div>';
     }
     window.addEventListener('error', function (e) { show('Error: ' + (e.message || (e.target && e.target.src) || 'a file did not load')); }, true);
-    setTimeout(function () { show('The game files did not load.'); }, 6000);
+    setTimeout(function () { show('The game files did not load.'); }, /app=android/.test(location.search) ? 60000 : 6000);
   })();
   </script>
+  <script>if (/[?&]app=android\b/.test(location.search)) document.write('<script src="/pyodide/pyodide.js"><\/script><script src="mobile.js"><\/script>');</script>
   <script src="core.js"></script>
   <script src="maps.js"></script>
   <script src="pages.js"></script>

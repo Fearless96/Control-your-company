@@ -37,6 +37,21 @@ jobs:
         run: |
           echo "version=$(cat game/VERSION)" >> "$GITHUB_OUTPUT"
           python3 tools/build_zip.py
+      - name: Android app
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+        run: |
+          # With the signing key stored as repository secrets the APK is built
+          # fresh; otherwise the signed APK in android/release is published.
+          # (Game updates never need a new APK: the app downloads them itself.)
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/cyc.jks"
+            mkdir -p "$RUNNER_TEMP/pyo" && (cd "$RUNNER_TEMP/pyo" && npm pack pyodide@$(python3 -c "import json;print(json.load(open('$GITHUB_WORKSPACE/android/app.json'))['pyodide'])") && tar xzf pyodide-*.tgz)
+            ANDROID_KEYSTORE="$RUNNER_TEMP/cyc.jks" PYODIDE_DIR="$RUNNER_TEMP/pyo/package" python3 tools/build_apk.py
+          else
+            cp android/release/ControlYourCompany-Android.apk dist/
+          fi
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -44,8 +59,8 @@ jobs:
         run: |
           if gh release view "v$V" >/dev/null 2>&1; then
             echo "Release v$V already exists - refreshing its zip."
-            gh release upload "v$V" dist/*.zip --clobber
+            gh release upload "v$V" dist/*.zip dist/*.apk --clobber
           else
-            gh release create "v$V" dist/*.zip --title "Control your Company $V" --latest \
-              --notes "Download the zip, extract it and run Install-Windows.bat (Windows) or install.sh (macOS/Linux). Installed games update themselves automatically."
+            gh release create "v$V" dist/*.zip dist/*.apk --title "Control your Company $V" --latest \
+              --notes "Computer: download the zip, extract it and run Install-Windows.bat (Windows) or install.sh (macOS/Linux). Android: download ControlYourCompany-Android.apk on your phone and open it. Installed games update themselves automatically."
           fi

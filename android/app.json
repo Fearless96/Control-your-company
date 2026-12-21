@@ -1,0 +1,6 @@
+{
+  "apk": 1,
+  "versionName": "1.8.0",
+  "pyodide": "0.29.5",
+  "note": "Raise apk when the Android app itself changes (Java, manifest or Pyodide). Game updates do not need a new APK: the app downloads them by itself."
+}

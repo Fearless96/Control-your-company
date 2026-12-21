@@ -7,7 +7,6 @@ settings live elsewhere and are never touched."""
 import io
 import os
 import shutil
-import ssl
 import sys
 import tempfile
 import urllib.request
@@ -33,6 +32,7 @@ def _ver(v):
 
 def _get(url, timeout=10):
     req = urllib.request.Request(url, headers={"User-Agent": "ControlYourCompany-updater"})
+    import ssl      # imported here: the Android app (Pyodide) has no ssl module
     ctx = ssl.create_default_context()
     with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
         return r.read()

@@ -787,3 +787,25 @@ class GameWindow(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class AndroidBridge(unittest.TestCase):
+    """cyc.mobile is what the Android app (Pyodide) calls instead of the web server."""
+
+    def test_single_player_through_bridge(self):
+        from cyc import mobile
+        self.assertEqual(mobile.init(), VERSION)
+        call = lambda m, r, b=None, q=None: json.loads(mobile.handle(m, r, json.dumps(b) if b is not None else "", json.dumps(q or {})))
+        home = call("GET", "home")
+        self.assertEqual(home["code"], 200)
+        self.assertEqual(home["data"]["platform"], "android")
+        for route in ("join", "host", "discover"):
+            r = call("POST" if route != "discover" else "GET", route, {"name": "x"})
+            self.assertEqual(r["code"], 400)
+            self.assertIn("Multiplayer", r["data"]["error"])
+        self.assertEqual(call("POST", "new", {"name": "Sam", "company": "Bridge Test BV", "field": "electrical", "city": data.DEFAULT_CITY})["code"], 200)
+        day = call("GET", "state")["data"]["state"]["day"]
+        self.assertEqual(call("POST", "cmd", {"line": "end"})["code"], 200)
+        self.assertEqual(call("GET", "state")["data"]["state"]["day"], day + 1)
+        self.assertTrue(mobile.save_now())
+        self.assertTrue(any(s["name"].startswith("Bridge_Test") for s in call("GET", "home")["data"]["saves"]))
