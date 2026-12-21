@@ -52,16 +52,12 @@ def _period(g, args):
 
 
 def daily(g, comp, day):
-    """Deliver, charge and collect rentals."""
+    """Deliver and charge rentals (before the day's work). Collecting is collect(), after the work."""
     for vid, v in list(comp["vehicles"].items()):
         if v.get("rental_until") is None:
             continue
-        if day >= v["rental_until"]:        # the day after the last day (work runs after this)
-            del comp["vehicles"][vid]
-            g.company_event(comp, "Rental vehicle %s was returned." % vid)
-            for wo in comp["workorders"].values():
-                if wo["vehicle"] == vid:
-                    wo["vehicle"] = None
+        if day >= v["rental_until"]:        # should already be gone (older saves)
+            _return_van(g, comp, vid)
             continue
         if v["status"] == "active" and day >= v.get("rental_from", 0):
             comp_ledger(g, comp, -data.VEHICLES[v["type"]]["rent"], "Rental %s" % vid)
@@ -71,12 +67,28 @@ def daily(g, comp, day):
     for r in state(comp).values():
         if r["status"] == "active" and day >= r["start"]:
             comp_ledger(g, comp, -r["rate"] * r.get("qty", 1), "Equipment rental %s" % r["id"])
-            if day >= r["end"]:
-                r["status"] = "ended"
-                g.company_event(comp, "Rented %s (%s) was collected." % (data.TOOLS[r["tool"]]["name"], r["id"]))
         if r["status"] == "booked" and day + 1 >= r["start"]:     # delivered for the next day
             r["status"] = "active"
             g.company_event(comp, c("RENTAL", "cyan") + " %s (%s) was delivered (until %s)." % (data.TOOLS[r["tool"]]["name"], r["id"], fmt_day(r["end"])))
+
+
+def collect(g, comp, day):
+    """At the end of a rental's last day (after the work): the van leaves the fleet, the equipment goes back."""
+    for vid, v in list(comp["vehicles"].items()):
+        if v.get("rental_until") is not None and v["status"] == "active" and day >= v["rental_until"] - 1:
+            _return_van(g, comp, vid)
+    for r in state(comp).values():
+        if r["status"] == "active" and day >= r["end"]:
+            r["status"] = "ended"
+            g.company_event(comp, "Rented %s (%s) was collected." % (data.TOOLS[r["tool"]]["name"], r["id"]))
+
+
+def _return_van(g, comp, vid):
+    v = comp["vehicles"].pop(vid)
+    g.company_event(comp, "Rental %s %s was collected at the end of its last day." % (data.VEHICLES[v["type"]]["name"], vid))
+    for wo in comp["workorders"].values():
+        if wo["vehicle"] == vid:
+            wo["vehicle"] = None
 
 
 def comp_ledger(g, comp, amount, text):
@@ -110,7 +122,7 @@ def cmd_rent(g, pid, comp, args, rest):
                     if wo["vehicle"] == key:
                         wo["vehicle"] = None
                 return "Booking of %s cancelled, free of charge." % key
-            v["rental_until"] = day
+            v["rental_until"] = day + 1        # today is the last day
             return "%s will be collected at the end of today." % key
         r = find(state(comp), key, "rental")
         need(r["status"] in ("booked", "active"), "That rental has already ended")

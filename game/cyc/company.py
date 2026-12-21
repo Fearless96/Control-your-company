@@ -756,6 +756,8 @@ def company_day(g, comp, day):
     # the work itself
     if wd:
         process_work(g, comp, day)
+    # rentals whose last day this was are collected now, after the day's work
+    commands_rental.collect(g, comp, day)
     # stock room: automatic reordering
     if wd:
         from . import commands_stock

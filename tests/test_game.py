@@ -463,6 +463,31 @@ class StockAndApprentices(unittest.TestCase):
         g.create_company_for(pid, "Stock BV", "electrical", "Brightwater")
         return g, pid, g.active(pid)
 
+    def test_rental_leaves_the_fleet_at_the_end_of_its_last_day(self):
+        g, pid, comp = self._game()
+        from cyc.util import date_of, add_workdays
+        iso = lambda d: str(date_of(d))
+        first, last = add_workdays(g.s["day"], 1), add_workdays(g.s["day"], 2)
+        run(g, pid, "rent large_van %s %s" % (iso(first), iso(last)))
+        run(g, pid, "rent tool core_drill %s %s" % (iso(first), iso(last)))
+        vid = next(k for k, v in comp["vehicles"].items() if v.get("rental_until") is not None)
+        rid = next(iter(comp["tool_rentals"]))
+        while g.s["day"] < last:
+            run(g, pid, "end")
+        self.assertEqual(g.s["day"], last)
+        self.assertEqual(comp["vehicles"][vid]["status"], "active", "still there during the last day")
+        self.assertEqual(comp["tool_rentals"][rid]["status"], "active", "equipment usable on its last day")
+        run(g, pid, "end")      # end of the last rental day
+        self.assertNotIn(vid, comp["vehicles"], "gone from the fleet right after the last day")
+        self.assertEqual(comp["tool_rentals"][rid]["status"], "ended")
+        # returning early: collected at the end of today, after today's work
+        run(g, pid, "rent large_van 3")
+        vid = next(k for k, v in comp["vehicles"].items() if v.get("rental_until") is not None)
+        self.assertIn("end of today", run(g, pid, "rent cancel %s" % vid))
+        self.assertIn(vid, comp["vehicles"])
+        run(g, pid, "end")
+        self.assertNotIn(vid, comp["vehicles"])
+
     def test_rent_for_work_order(self):
         g, pid, comp = self._game()
         from cyc import company as co
