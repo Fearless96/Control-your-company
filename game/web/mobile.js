@@ -99,8 +99,12 @@
   window.cycApkUpdate = (info) => {
     const t = document.createElement('div');
     t.className = 'update-note floating';
-    t.innerHTML = `A new version of the app itself is available (${info.versionName}). <button class="btn sm primary">Download</button>`;
-    t.querySelector('button').onclick = () => window.CYC_BRIDGE.openUrl(info.url);
+    // The game updates by itself (its version is on the start screen); this is about the app around it.
+    // (Older apps pass app.json's versionName, which was a game version number: it is not shown.)
+    t.innerHTML = `Your game is up to date. A new build of the Android app itself is available, with multiplayer and other improvements.
+      <div class="flex" style="margin-top:6px"><button class="btn sm primary" data-a="dl">Download the app</button><button class="btn sm" data-a="later">Later</button></div>`;
+    t.querySelector('[data-a=dl]').onclick = () => window.CYC_BRIDGE.openUrl(info.url);
+    t.querySelector('[data-a=later]').onclick = () => t.remove();
     document.body.appendChild(t);
   };
   document.addEventListener('visibilitychange', () => { if (document.hidden && window.CYC_BRIDGE.saveNow) window.CYC_BRIDGE.saveNow(); });

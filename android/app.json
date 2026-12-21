@@ -1,6 +1,6 @@
 {
   "apk": 2,
-  "versionName": "1.9.0",
+  "versionName": "app build 2",
   "pyodide": "0.29.5",
-  "note": "Raise apk when the Android app itself changes (Java, manifest or Pyodide). Game updates do not need a new APK: the app downloads them by itself."
+  "note": "Raise apk when the Android app itself changes (Java, manifest or Pyodide); versionName is only a label for that app build, not the game version. Game updates do not need a new APK: the app downloads them by itself."
 }
