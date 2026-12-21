@@ -463,6 +463,26 @@ class StockAndApprentices(unittest.TestCase):
         g.create_company_for(pid, "Stock BV", "electrical", "Brightwater")
         return g, pid, g.active(pid)
 
+    def test_rent_for_work_order(self):
+        g, pid, comp = self._game()
+        from cyc import company as co
+        from cyc.util import date_of
+        req = next(iter(comp["requests"].values()))
+        wo = co.create_workorder(g, comp, req["customer"], req["job"], req.get("model"), req.get("qty", 1), 1500, g.s["day"] + 10)
+        iso = lambda d: str(date_of(d))
+        d = g.s["day"] + 3
+        out = run(g, pid, "rent large_van %s %s for=%s" % (iso(d), iso(d + 2), wo["id"]))
+        self.assertIn("Planned on %s" % wo["id"], out)
+        vid = wo["vehicle"]
+        self.assertEqual(comp["vehicles"][vid]["for_wo"], wo["id"])
+        out = run(g, pid, "rent tool core_drill %s %s for=%s" % (iso(d), iso(d + 2), wo["id"]))
+        self.assertIn("for %s" % wo["id"], out)
+        self.assertTrue(any(r.get("for_wo") == wo["id"] for r in comp["tool_rentals"].values()))
+        self.assertEqual(strip(run(g, pid, "rentals")).count(wo["id"]), 2)
+        self.assertIn("No work order", run(g, pid, "rent large_van 3 for=WO999"))
+        run(g, pid, "rent cancel %s" % vid)
+        self.assertIsNone(wo["vehicle"], "cancelling takes the van off the job")
+
     def test_stock_room(self):
         g, pid, comp = self._game()
         m = next(p for p in g.s["world"]["products"].values() if p["status"] == "active")

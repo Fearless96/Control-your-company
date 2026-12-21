@@ -84,13 +84,20 @@ def comp_ledger(g, comp, amount, text):
     co.ledger(g, comp, amount, text, pl="cost")
 
 
-@cmd("Purchasing", "rent <vehicle-type> <days> | rent <vehicle-type> <from> <to> | rent tool <id> <from> <to> | rent cancel <id>")
+@cmd("Purchasing", "rent <vehicle-type> <days> | rent <vehicle-type> <from> <to> [for=WO] | rent tool <id> <from> <to> [for=WO] | rent cancel <id>")
 def cmd_rent(g, pid, comp, args, rest):
-    """Rent a van or equipment: for N days from today, or between two dates (YYYY-MM-DD, +N, mon..fri)."""
-    usage = ("Usage: rent <vehicle-type> <days>  |  rent <vehicle-type> <from> <to>\n"
-             "       rent tool <tool> <days>  |  rent tool <tool> <from> <to>  |  rent cancel <V../TR..>")
+    """Rent a van or equipment: for N days from today, or between two dates (YYYY-MM-DD, +N, mon..fri).
+    for=WO.. books it for that work order: it is listed as that work order's, and a van goes on the job."""
+    from .engine import kv_args
+    usage = ("Usage: rent <vehicle-type> <days>  |  rent <vehicle-type> <from> <to>  [for=WO..]\n"
+             "       rent tool <tool> <days>  |  rent tool <tool> <from> <to>  [for=WO..]  |  rent cancel <V../TR..>")
+    kv, args = kv_args(args)
     need(args, usage)
     day = g.s["day"]
+    wo = None
+    if kv.get("for"):
+        from .engine import _open_wo
+        wo = _open_wo(comp, kv["for"])
     if args[0].lower() == "cancel":
         need(len(args) >= 2, usage)
         key = args[1].upper()
@@ -120,12 +127,12 @@ def cmd_rent(g, pid, comp, args, rest):
         rid = g.new_id("TR")
         rate = tool_rent(tid)
         state(comp)[rid] = {"id": rid, "tool": tid, "qty": 1, "start": start, "end": end, "rate": rate,
-                            "status": "booked", "booked": day}
+                            "status": "booked", "booked": day, "for_wo": wo["id"] if wo else None}
         days = end - start + 1
         if start <= day:
             state(comp)[rid]["status"] = "active"
-        return "Rented %s (%s) from %s to %s: %s/day, about %s in total." % (
-            data.TOOLS[tid]["name"], rid, fmt_day(start), fmt_day(end), money(rate), money(rate * days))
+        return "Rented %s (%s)%s from %s to %s: %s/day, about %s in total." % (
+            data.TOOLS[tid]["name"], rid, " for " + wo["id"] if wo else "", fmt_day(start), fmt_day(end), money(rate), money(rate * days))
     vt = args[0]
     need(vt in data.VEHICLES, "Unknown vehicle type (see 'shop vehicles')")
     need(len(args) >= 2, usage)
@@ -133,11 +140,16 @@ def cmd_rent(g, pid, comp, args, rest):
     vid = g.new_id("V")
     spec = data.VEHICLES[vt]
     comp["vehicles"][vid] = {"id": vid, "type": vt, "status": "active" if start <= day else "reserved",
-                             "rental_from": start, "rental_until": end + 1, "bought": day}
+                             "rental_from": start, "rental_until": end + 1, "bought": day,
+                             "for_wo": wo["id"] if wo else None}
     days = end - start + 1
-    return "Rented %s as %s from %s to %s (%s/day, about %s in total). %s" % (
+    msg = "Rented %s as %s from %s to %s (%s/day, about %s in total). %s" % (
         spec["name"], vid, fmt_day(start), fmt_day(end), money(spec["rent"]), money(spec["rent"] * days),
         "Available now." if start <= day else "It is delivered on the first day; you can already plan it on work orders.")
+    if wo:
+        wo["vehicle"] = vid      # rented for this job: it goes on it
+        msg += " Planned on %s." % wo["id"]
+    return msg
 
 
 @cmd("Purchasing", "rentals")
@@ -147,11 +159,11 @@ def cmd_rentals(g, pid, comp, args, rest):
     for v in comp["vehicles"].values():
         if v.get("rental_until") is not None:
             rows.append([v["id"], data.VEHICLES[v["type"]]["name"], fmt_day(v.get("rental_from", v["bought"])), fmt_day(v["rental_until"] - 1),
-                         money(data.VEHICLES[v["type"]]["rent"]) + "/day", "booked" if v["status"] == "reserved" else "rented"])
+                         money(data.VEHICLES[v["type"]]["rent"]) + "/day", v.get("for_wo") or "-", "booked" if v["status"] == "reserved" else "rented"])
     for r in state(comp).values():
         if r["status"] in ("booked", "active"):
             rows.append([r["id"], data.TOOLS[r["tool"]]["name"], fmt_day(r["start"]), fmt_day(r["end"]), money(r["rate"]) + "/day",
-                         "booked" if r["status"] == "booked" else "rented"])
-    out = [header("Rentals"), table(["Id", "What", "From", "To", "Rent", "Status"], rows) if rows else "Nothing rented."]
+                         r.get("for_wo") or "-", "booked" if r["status"] == "booked" else "rented"])
+    out = [header("Rentals"), table(["Id", "What", "From", "To", "Rent", "For", "Status"], rows) if rows else "Nothing rented."]
     out.append(c("rent <vehicle-type> <from> <to>  |  rent tool <tool> <from> <to>  |  rent cancel <id> (free before the first day)", "dim"))
     return "\n".join(out)
