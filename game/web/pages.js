@@ -293,9 +293,15 @@ route(/^\/wo$/, () => {
   $$('[data-tab]', pc).forEach((a) => { a.onclick = () => { PREF.set('wo-tab', a.dataset.tab); render(); }; });
 });
 
+// Date and time picked on a work order but not scheduled yet. Kept while you change the
+// crew or the van (each change redraws the page); dropped once the order is (re)scheduled.
+const WO_DRAFT = {};
 route(/^\/wo\/(WO\d+)$/, (id) => {
   const c = co(); const w = c.workorders[id];
   if (!w) { page('Work order not found'); return; }
+  const planned = `${w.scheduled}|${w.start_hour || 0}`;
+  if (WO_DRAFT[id] && WO_DRAFT[id].base !== planned) delete WO_DRAFT[id];
+  const draft = WO_DRAFT[id] || {};
   const cu = cust(w.customer); const job = ST.jobs[w.job]; const m = prod(w.model);
   const open = ACTIVE_WO.includes(w.status);
   const pc = page(`Work order ${id} ${badge(w.status)} ${missedTag(w)}`, [
@@ -329,7 +335,7 @@ route(/^\/wo\/(WO\d+)$/, (id) => {
         r.status === 'quoted' ? `<button class="btn sm ok" data-run="rfq accept ${r.id}">Accept</button> <button class="btn sm" data-run="rfq decline ${r.id}">Decline</button>` : ''])))}</div>` : ''}
     </div>
     <div>${open ? `<div class="panel"><div class="panel-head"><h2>Planning</h2></div>
-      <div class="form-grid"><label class="f"><span>Start date</span><input type="date" id="woDate" value="${isoDay(w.scheduled != null ? w.scheduled : Math.max(w.promised, days))}"></label><label class="f"><span>Start time</span><select id="woTime">${[0, 1, 2, 3, 4, 5, 6, 7].map((h) => `<option value="${8 + h}:00" ${h === (w.start_hour || 0) ? 'selected' : ''}>${String(8 + h).padStart(2, '0')}:00</option>`).join('')}</select></label>
+      <div class="form-grid"><label class="f"><span>Start date</span><input type="date" id="woDate" value="${draft.date || isoDay(w.scheduled != null ? w.scheduled : Math.max(w.promised, days))}"></label><label class="f"><span>Start time</span><select id="woTime">${[0, 1, 2, 3, 4, 5, 6, 7].map((h) => `<option value="${8 + h}:00" ${(draft.time ? draft.time === `${8 + h}:00` : h === (w.start_hour || 0)) ? 'selected' : ''}>${String(8 + h).padStart(2, '0')}:00</option>`).join('')}</select></label>
       <label class="f"><span>Vehicle</span><select id="woVeh"><option value="">(none)</option>${vals(c.vehicles).map((v) => `<option value="${v.id}" ${v.id === w.vehicle ? 'selected' : ''}>${v.id} ${esc(ST.vehicles[v.type].name)} (cargo ${ST.vehicles[v.type].cargo}${ST.vehicles[v.type].electric ? ', electric' : ''})${v.rental_until != null ? ' - rented' : ''}</option>`).join('')}</select></label></div>
       <div class="flex" style="margin-bottom:12px"><button class="btn primary" id="woSched">${w.scheduled != null ? 'Move' : 'Schedule'}</button><button class="btn" data-run="schedule ${id} first">First free time</button><span class="small muted">${w._hours} working hour(s) with ${w.crew.length || ST.jobs[w.job].crew} ${(w.crew.length || ST.jobs[w.job].crew) > 1 ? 'people' : 'person'} (${w.hours_total - Math.round(w.hours_done)} h of work${w.crew.length > 1 ? ' shared out' : ''}).${(w._slots || []).length ? ` Planned ${esc(fmtDay(w._slots[0][0]))} ${String(8 + w._slots[0][1]).padStart(2, '0')}:00 until ${esc(fmtDay(w._slots[w._slots.length - 1][0]))} ${String(8 + w._slots[w._slots.length - 1][2]).padStart(2, '0')}:00.` : ''}</span></div>
       <div class="section-title">Crew</div><div class="crew-pick">${techs.map((e) => {
@@ -340,6 +346,8 @@ route(/^\/wo\/(WO\d+)$/, (id) => {
       </div>` : ''}
       <div class="map-box">${miniCityMap(cu)}</div></div></div>`;
   $$('[data-crew]', pc).forEach((cb) => { cb.onchange = () => run(cb.checked ? `assign ${id} +${cb.dataset.crew}` : `unassign ${id} ${cb.dataset.crew}`); });
+  const keep = () => { WO_DRAFT[id] = { date: $('#woDate').value, time: $('#woTime').value, base: planned }; };
+  if ($('#woDate')) { $('#woDate').onchange = keep; $('#woTime').onchange = keep; }
   if ($('#woSched')) $('#woSched').onclick = () => { const lines = []; const v = $('#woVeh').value; if (v && v !== w.vehicle) lines.push(`vehicle ${id} ${v}`); lines.push(`schedule ${id} ${$('#woDate').value} ${$('#woTime').value}`); run(lines); };
   if ($('#woVeh')) $('#woVeh').onchange = (e) => { if (e.target.value) run(`vehicle ${id} ${e.target.value}`); };
   if ($('#woModelBtn')) $('#woModelBtn').onclick = () => run(`model ${id} ${$('#woModel').value}`);
