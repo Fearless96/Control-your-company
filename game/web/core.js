@@ -96,6 +96,10 @@ function fmtDay(d, long) { if (d == null) return '-'; const x = dayDate(d); retu
 const isoDay = (d) => dayDate(d).toISOString().slice(0, 10);
 const dayFromIso = (s) => Math.round((Date.parse(s + 'T00:00:00Z') - START) / 864e5);
 const isWeekend = (d) => [0, 6].includes(dayDate(d).getUTCDay());
+// phone layout (the same width as the phone rules in app.css); turning the phone re-lays out the page
+const PHONE_MQ = matchMedia('(max-width: 700px)');
+const isPhone = () => PHONE_MQ.matches;
+PHONE_MQ.addEventListener('change', () => { if (typeof S !== 'undefined' && S && document.querySelector('.shell')) render(); });
 function workdays(from, n) { const out = []; let d = from; while (out.length < n) { if (!isWeekend(d)) out.push(d); d++; } return out; }
 const badge = (st, label) => `<span class="badge ${esc(String(st).replace(/\s.*/, ''))}">${esc(label || String(st).replace(/_/g, ' '))}</span>`;
 const stars = (n) => '<span class="stars" title="skill ' + Math.round(n) + ' of 5">' + '★'.repeat(Math.max(0, Math.round(n))) + '<span style="opacity:.25">' + '★'.repeat(Math.max(0, 5 - Math.round(n))) + '</span></span>';
@@ -196,7 +200,7 @@ async function renderHome(tab) {
   if (HOME.session) return enterGame();
   tab = tab || (HOME.saves.length ? 'load' : 'new');
   const st = HOME.settings;
-  const phone = HOME.platform === 'android';
+  const phone = HOME.platform === 'android' && !HOME.multiplayer;     // an old Android app without networking
   const tabs = [['new', 'New game'], ['load', 'Load'], ['host', 'Host multiplayer'], ['join', 'Join'], ['settings', 'Settings']].filter(([k]) => !phone || !['host', 'join'].includes(k));
   if (phone && ['host', 'join'].includes(tab)) tab = 'new';
   const fieldOpts = Object.entries(HOME.fields).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('');
@@ -213,14 +217,14 @@ async function renderHome(tab) {
   if (tab === 'host') body = `<label class="f"><span>Your name</span><input name="name" value="${esc(st.player_name || '')}"></label>
       <div class="grid2"><label class="f"><span>New game name</span><input name="game" placeholder="friday_night"></label><label class="f"><span>Port</span><input name="port" value="${esc(st.port || 47474)}"></label></div>
       ${mpSaves.length ? `<label class="f"><span>…or continue a saved multiplayer game</span><select name="save"><option value="">(new game)</option>${mpSaves.map((s) => `<option>${esc(s.name)}</option>`).join('')}</select></label>` : ''}
-      <p class="small muted">Up to 4 players. Friends on your network find the game automatically (your address: <b>${esc(HOME.lan_ip)}</b>). Over the internet: forward TCP port ${esc(st.port || 47474)} or use Tailscale / ZeroTier / Radmin VPN.</p>
+      <p class="small muted">Up to 4 players, on phones and computers. Friends on your network find the game automatically (your address: <b>${esc(HOME.lan_ip)}</b>). Over the internet: forward TCP port ${esc(st.port || 47474)} or use Tailscale / ZeroTier / Radmin VPN.${HOME.platform === 'android' ? ' Keep the app open while you host: the game runs on your phone.' : ''}</p>
       <button class="btn primary lg" style="width:100%" data-go="host">Open lobby</button>`;
   if (tab === 'join') body = `<label class="f"><span>Your name</span><input name="name" value="${esc(st.player_name || '')}"></label>
       <div id="found" class="small muted" style="margin-bottom:10px">Searching your network…</div>
       <div class="grid2"><label class="f"><span>Host address</span><input name="host" value="${esc(st.last_host || '')}" placeholder="192.168.1.20"></label><label class="f"><span>Port</span><input name="port" value="${esc(st.port || 47474)}"></label></div>
       <button class="btn primary lg" style="width:100%" data-go="join">Join game</button>`;
   if (tab === 'settings') body = `<label class="check"><input type="checkbox" name="auto_update" ${st.auto_update ? 'checked' : ''}> Update automatically when the game starts</label>
-      ${phone ? '<p class="small muted" style="margin-top:10px">Multiplayer is only available in the computer version.</p>' : `<label class="f" style="margin-top:10px"><span>Default multiplayer port</span><input name="port" value="${esc(st.port || 47474)}"></label>`}
+      ${phone ? '<p class="small muted" style="margin-top:10px">Multiplayer needs the newest version of the app (see the update note).</p>' : `<label class="f" style="margin-top:10px"><span>Default multiplayer port</span><input name="port" value="${esc(st.port || 47474)}"></label>`}
       <div class="flex"><button class="btn primary" data-go="settings">Save settings</button><button class="btn" data-go="check">Check for updates</button></div><div id="updres" class="small muted" style="margin-top:8px"></div>`;
   const upd = HOME.update && HOME.update.newer ? `<div class="update-note">Version ${esc(HOME.update.remote)} is available (you have ${esc(HOME.version)}). <button class="btn sm primary" data-go="install">Install now</button></div>` : '';
   $('#app').innerHTML = `<div class="login"><div class="box wide">
@@ -302,9 +306,9 @@ function renderShell() {
       <div class="cmdline"><input id="cmdIn" placeholder="Type a command, e.g. quote R1 3500 (Enter)" autocomplete="off" spellcheck="false"></div>
       <div class="user">${group}
         <span class="cashchip ${c && c.cash < 0 ? 'neg' : ''}" title="Cash">${c ? money(c.cash) : ''}</span>
-        <div class="daybox"><b>${esc(fmtDay(S.day, true))}</b><span>${esc(S.player)}${multi ? ' · multiplayer' : ''}</span></div>
-        <button class="btn end" id="endBtn" title="Finish the day (work happens, customers answer)">${multi && S.ready ? '✓ Ready' : '▶ End day'}</button>
-        <button class="btn ghost" id="jumpBtn" title="Skip ahead to the next moment that needs you">⏭ Jump</button>
+        <div class="daybox"><b>${esc(fmtDay(S.day, true)).replace(/^(\S+ )(.*?)( \d{4})$/, '<span class="wd">$1</span>$2<span class="yr">$3</span>')}</b><span>${esc(S.player)}${multi ? ' · multiplayer' : ''}</span></div>
+        <button class="btn end" id="endBtn" title="Finish the day (work happens, customers answer)">${multi && S.ready ? '✓<span class="lbl"> Ready</span>' : '▶<span class="lbl"> End day</span>'}</button>
+        <button class="btn ghost" id="jumpBtn" title="Skip ahead to the next moment that needs you">⏭<span class="lbl"> Jump</span></button>
         ${themeSelect()}
         <button class="btn ghost" id="sysBtn" title="Save, menu, quit">☰</button></div></header>
     <nav class="sidebar" id="sidebar">${NAV.map((n) => (n.sec ? `<div class="sec">${esc(n.sec)}</div>` : `<a href="${n.href}"><span class="ico">${n.ico}</span>${esc(n.label)}${n.badge && c ? (() => { const v = n.badge(); return v ? `<span class="nav-badge ${n.amber ? 'amber' : ''}">${v}</span>` : ''; })() : ''}</a>`)).join('')}
@@ -370,6 +374,16 @@ function render() {
   render._last = location.hash;
   bindRows();
 }
+// Phones: tables become stacked cards, each value labelled with its column
+function labelTables(root) {
+  $$('table.list', root).forEach((t) => {
+    if (t.dataset.labelled === String(t.rows.length)) return;
+    const heads = [...t.querySelectorAll('thead th')].map((th) => th.textContent.trim());
+    t.querySelectorAll('tbody tr').forEach((tr) => [...tr.cells].forEach((td, i) => { if (heads[i] && !td.hasAttribute('data-label')) td.setAttribute('data-label', heads[i]); }));
+    t.dataset.labelled = String(t.rows.length);
+  });
+}
+new MutationObserver(() => labelTables(document)).observe(document.documentElement, { childList: true, subtree: true });
 function bindRows() { $$('tr.click[data-href]').forEach((r) => { r.onclick = (e) => { if (e.target.closest('button,input,select,a')) return; location.hash = r.dataset.href; }; }); }
 window.addEventListener('hashchange', () => { $$('.modal-bg').forEach((m) => m.remove()); render(); });
 

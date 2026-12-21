@@ -37,10 +37,17 @@
     py.FS.mkdirTree('/data');
     py.FS.mount(py.FS.filesystems.IDBFS, {}, '/data');
     await sync(true);
-    py.runPython('import os, sys\nos.environ["XDG_DATA_HOME"] = "/data"\nsys.path.insert(0, "/game")\nfrom cyc import mobile\nmobile.init()');
+    py.runPython('import os, sys\nos.environ["XDG_DATA_HOME"] = "/data"\nsys.path.insert(0, "/game")\nfrom cyc import mobile\nmobile.init(' + (A && A.netConnect ? 'True' : 'None') + ')');
     const mobile = py.pyimport('cyc.mobile');
     handle = mobile.handle;
     window.CYC_BRIDGE.saveNow = async () => { try { mobile.save_now(); } catch (e) {} await persist(); };
+    // hosting a multiplayer game: handle what the other players sent
+    let lastSave = 0;
+    setInterval(() => {
+      let busy = false;
+      try { busy = mobile.pump(); } catch (e) { console.error(e); }
+      if (busy && Date.now() - lastSave > 5000) { lastSave = Date.now(); persist(); }
+    }, 200);
   }
   const ready = boot().catch((e) => { overlay('The game could not start: ' + String(e && e.message || e)); throw e; });
 

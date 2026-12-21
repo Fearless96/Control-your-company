@@ -439,17 +439,48 @@ html[data-theme="dark"] .badge.missed-old { background: #2a3236; color: #9aa7ad;
 .spinner { width: 34px; height: 34px; margin: 14px auto 4px; border: 3px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .update-note.floating { position: fixed; left: 12px; right: 12px; bottom: 12px; z-index: 60; margin: 0; box-shadow: 0 6px 20px rgba(0,0,0,.25); max-width: 560px; margin-inline: auto; }
-/* phones */
+/* narrow windows, tablets and phones on their side */
+@media (max-width: 1150px) { .topbar .cmdline { display: none; } .topbar .user { margin-left: auto; } .main { min-width: 0; } .panel { overflow-x: auto; } }
+@media (max-width: 960px) {
+  .topbar .brand, .topbar .topbar-theme, .topbar .user > span:first-child, .topbar .user > select.co-select { display: none; }
+  .topbar .user { gap: 8px; } .topbar .btn { white-space: nowrap; }
+  .main { min-width: 0; overflow-x: hidden; } .panel { overflow-x: auto; }
+}
+/* phones: everything in one column, tables as cards, list + detail pages open the detail as its own view */
+.m-back { display: none; }
 @media (max-width: 700px) {
-  .topbar { gap: 8px; padding: 0 8px; }
-  .topbar .brand { display: none; }
+  html, body { overflow-x: hidden; }
+  .topbar { gap: 6px; padding: 0 6px; overflow: hidden; }
+  .topbar .brand, .topbar .cmdline, .topbar .topbar-theme, .topbar .user > span:first-child, .topbar .user > select.co-select, .topbar .daybox span { display: none; }
   .topbar .cashchip { padding: 3px 6px; }
-  .topbar { overflow: hidden; }
-  .topbar .cmdline, .topbar .topbar-theme, .topbar .user > span:first-child, .topbar .daybox span { display: none; }
-  .topbar .user { gap: 6px; }
+  .topbar .user { gap: 5px; min-width: 0; }
   .topbar .daybox b { font-size: 12px; white-space: nowrap; }
-  .topbar .btn { padding: 6px 7px; font-size: 12px; }
-  .panel, .board { overflow-x: auto; }
+  .topbar .btn { padding: 6px 8px; font-size: 12px; white-space: nowrap; }
+  .topbar #jumpBtn .lbl { display: none; }
+  .main { overflow-x: hidden; min-width: 0; }
+  .board { overflow-x: auto; }
+  .panel { overflow-x: auto; max-width: 100%; }
   .page-head { flex-wrap: wrap; gap: 8px; }
-  .m-body .grid2 { grid-template-columns: 1fr; }
+  .page-head h1 { font-size: 20px; }
+  .page-head .actions { flex-wrap: wrap; }
+  .grid2, .grid3, .grid4, [style*="grid-template-columns"]:not(.board *) { grid-template-columns: 1fr !important; }
+  .m-body .grid2 { grid-template-columns: 1fr !important; }
+  .form-grid { grid-template-columns: 1fr !important; }
+  .split.has-sel > :first-child, .split:not(.has-sel) > :last-child { display: none; }
+  .split > .panel { max-height: none !important; }
+  .m-back { display: inline-block; margin-bottom: 8px; font-weight: 600; }
+  table.list:not(.keep) thead { display: none; }
+  table.list:not(.keep), table.list:not(.keep) tbody, table.list:not(.keep) tr, table.list:not(.keep) td { display: block; width: 100%; }
+  table.list:not(.keep) tr { border-bottom: 1px solid var(--line); padding: 6px 0; }
+  table.list:not(.keep) td { border: 0; padding: 4px 12px; text-align: right; min-height: 26px; overflow-wrap: anywhere; }
+  table.list:not(.keep) td::after { content: ""; display: block; clear: both; }
+  table.list:not(.keep) td[data-label]::before { content: attr(data-label); float: left; color: var(--muted); font-size: 12px; text-align: left; max-width: 45%; margin-right: 12px; padding-top: 2px; }
+  table.list:not(.keep) td:first-child { font-weight: 600; }
+  table.list:not(.keep) td:empty { display: none; }
+  table.list:not(.keep) td > * { max-width: 100%; }
+  .modal-bg { padding: 10px 6px; }
+  .modal .mf { flex-wrap: wrap; } .modal .mh, .modal .mb, .modal .mf { padding-left: 12px; padding-right: 12px; }
+  .kv, .kv.wide { grid-template-columns: 105px minmax(0, 1fr); }
+  .kv > div { min-width: 0; overflow-wrap: anywhere; }
+  .board.hourly table th:first-child, .board.hourly table td:first-child { width: 118px !important; }
 }

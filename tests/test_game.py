@@ -809,3 +809,233 @@ class AndroidBridge(unittest.TestCase):
         self.assertEqual(call("GET", "state")["data"]["state"]["day"], day + 1)
         self.assertTrue(mobile.save_now())
         self.assertTrue(any(s["name"].startswith("Bridge_Test") for s in call("GET", "home")["data"]["saves"]))
+
+
+class FakeAndroidNet:
+    """Stand-in for the networking in the Android app (MainActivity.Net, Java),
+    with the same calls and answers, so the phone side can be tested here."""
+    CLOSED = "\x00"
+
+    def __init__(self):
+        import queue
+        self.queue_mod = queue
+        self.inbox = queue.Queue()
+        self.conn = None
+        self.events = queue.Queue()
+        self.peers = {}
+        self.server = None
+        self.info = "{}"
+        self.next_id = 0
+
+    def localIp(self):
+        return "127.0.0.1"
+
+    # --- client
+    def netConnect(self, host, port, hello):
+        self.netClose()
+        self.inbox = self.queue_mod.Queue()
+        try:
+            conn = socket.create_connection((host, int(port)), timeout=10)
+            conn.sendall((hello + "\n").encode())
+            f = conn.makefile("r", encoding="utf-8", newline="\n")
+            first = f.readline()
+            if not first:
+                raise OSError("The host closed the connection.")
+            conn.settimeout(None)
+        except OSError as e:
+            return json.dumps({"ok": False, "error": "Could not reach %s:%s (%s)" % (host, port, e)})
+        self.conn = conn
+        inbox = self.inbox
+
+        def reader():
+            try:
+                for line in f:
+                    inbox.put(line.rstrip("\n"))
+            except OSError:
+                pass
+            inbox.put(self.CLOSED)
+        threading.Thread(target=reader, daemon=True).start()
+        return json.dumps({"ok": True, "first": first.strip()})
+
+    def netSend(self, line):
+        try:
+            self.conn.sendall((line + "\n").encode())
+            return ""
+        except (OSError, AttributeError) as e:
+            return str(e) or "closed"
+
+    def netRecv(self, ms):
+        try:
+            return self.inbox.get(timeout=ms / 1000.0) if ms > 0 else self.inbox.get_nowait()
+        except self.queue_mod.Empty:
+            return ""
+
+    def netClose(self):
+        if self.conn:
+            try:
+                self.conn.close()
+            except OSError:
+                pass
+            self.conn = None
+
+    def netDiscover(self, ms):
+        return "[]"
+
+    # --- host
+    def hostStart(self, port):
+        try:
+            srv = socket.socket()
+            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            srv.bind(("0.0.0.0", int(port)))
+            srv.listen(8)
+        except OSError as e:
+            return str(e)
+        self.server = srv
+
+        def accept():
+            while True:
+                try:
+                    c, _ = srv.accept()
+                except OSError:
+                    return
+                self.next_id += 1
+                cid = self.next_id
+                self.peers[cid] = c
+                self.events.put({"c": cid, "t": "open"})
+                threading.Thread(target=read, args=(cid, c), daemon=True).start()
+
+        def read(cid, c):
+            try:
+                for line in c.makefile("r", encoding="utf-8", newline="\n"):
+                    self.events.put({"c": cid, "t": "line", "d": line.rstrip("\n")})
+            except OSError:
+                pass
+            self.peers.pop(cid, None)
+            self.events.put({"c": cid, "t": "close"})
+        threading.Thread(target=accept, daemon=True).start()
+        return ""
+
+    def hostPoll(self):
+        out = []
+        while True:
+            try:
+                out.append(self.events.get_nowait())
+            except self.queue_mod.Empty:
+                return json.dumps(out)
+
+    def hostSend(self, cid, line):
+        c = self.peers.get(cid)
+        if c:
+            try:
+                c.sendall((line + "\n").encode())
+            except OSError:
+                pass
+
+    def hostClose(self, cid):
+        c = self.peers.get(cid)
+        if c:
+            try:
+                c.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def hostStop(self):
+        if self.server:
+            self.server.close()
+            self.server = None
+        for c in list(self.peers.values()):
+            try:
+                c.shutdown(socket.SHUT_RDWR)
+                c.close()
+            except OSError:
+                pass
+
+    def hostInfo(self, j):
+        self.info = j
+
+
+class AndroidMultiplayer(unittest.TestCase):
+    """Phones and computers in one game: the phone hosts, or the phone joins."""
+
+    def setUp(self):
+        from cyc import mobile
+        self.m = mobile
+        self.fake = FakeAndroidNet()
+        mobile.init(self.fake)
+
+    def tearDown(self):
+        self.m.APP.end_session()
+        self.m.init(None)
+
+    def call(self, method, route, body=None):
+        r = json.loads(self.m.handle(method, route, json.dumps(body) if body is not None else "", "{}"))
+        if r["code"] != 200:
+            raise AssertionError(r["data"]["error"])
+        return r["data"]
+
+    @staticmethod
+    def free_port():
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            return s.getsockname()[1]
+
+    def test_phone_hosts_computer_joins(self):
+        home = self.call("GET", "home")
+        self.assertTrue(home["multiplayer"])
+        port = self.free_port()
+        self.call("POST", "host", {"name": "Phone", "game": "phonegame", "port": port})
+        self.assertTrue(self.call("GET", "ping")["session"]["host"])
+        lock = threading.Lock()
+        stop = threading.Event()
+
+        def pump():     # what mobile.js does every 250 ms
+            while not stop.is_set():
+                with lock:
+                    self.m.pump()
+                time.sleep(0.02)
+        threading.Thread(target=pump, daemon=True).start()
+        try:
+            from cyc.webui import RemoteSession
+            pc = RemoteSession("127.0.0.1", port, "Laptop")
+            self.assertFalse(pc.host)
+            self.assertIn("Welcome", strip(pc.command("newcompany Laptop Tech | plumbing | Brightwater")))
+            with lock:
+                out = self.call("POST", "cmd", {"line": "newcompany Phone Tech | electrical | Brightwater"})
+            self.assertIn("Welcome", strip(out["out"]))
+            self.assertEqual(pc.state()["day"], out["state"]["day"])
+            day = out["state"]["day"]
+            with lock:
+                self.call("POST", "cmd", {"line": "end"})
+            self.assertEqual(self.m.APP.session.server.g.s["day"], day)     # waits for the laptop
+            pc.command("end")
+            self.assertGreater(pc.state()["day"], day)
+            with lock:
+                self.assertGreater(self.call("GET", "state")["state"]["day"], day)
+                notes = self.call("GET", "notes")["notes"]
+            self.assertTrue(any("Laptop joined" in strip(n["text"]) for n in notes))
+            self.assertIn('"players": 2', self.fake.info)
+            pc.close()
+        finally:
+            stop.set()
+            time.sleep(0.05)
+        self.call("POST", "leave")
+        self.assertTrue(any(s["name"] == "mp_phonegame" for s in self.call("GET", "home")["saves"]))
+
+    def test_phone_joins_computer(self):
+        port = self.free_port()
+        g = Game(mode="multi")
+        server = net.Server(g, port, "mp_pc", "Desk")
+        server.start()
+        self.call("POST", "join", {"name": "Phone", "host": "127.0.0.1", "port": port})
+        info = self.call("GET", "ping")["session"]
+        self.assertEqual(info["kind"], "multi")
+        self.assertFalse(info["host"])
+        out = self.call("POST", "cmd", {"line": "newcompany Pocket Tech | networking | Brightwater"})
+        self.assertIn("Welcome", strip(out["out"]))
+        self.assertEqual(g.active("phone")["name"], "Pocket Tech")
+        notes = self.call("GET", "notes")["notes"]
+        self.assertTrue(any("Welcome Phone" in strip(n["text"]) for n in notes))
+        # wrong host / refused
+        with self.assertRaises(AssertionError):
+            self.call("POST", "join", {"name": "Phone2", "host": "127.0.0.1", "port": self.free_port()})
+        server.stop()

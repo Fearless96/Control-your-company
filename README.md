@@ -26,9 +26,15 @@ Android asks once to allow installing apps from your browser or file manager; al
 Android 7 or newer, about 12 MB.
 
 The Android app is the same game with the same window, laid out for a small screen.
-It runs completely on the phone (the Python game engine runs in [Pyodide](https://pyodide.org)), works offline and is single player
-(hosting or joining multiplayer games needs the computer version). Games are saved on the phone.
-Uninstalling the app deletes its saves.
+It runs completely on the phone (the Python game engine runs in [Pyodide](https://pyodide.org)) and works offline. Games are saved on the phone;
+uninstalling the app deletes its saves.
+
+On a phone the screens are laid out in one column: tables become cards, mail opens as its own view with a back link,
+the planning board shows one day at a time (tap a job to plan it) and the layout follows the phone when you turn it.
+
+Multiplayer works on Android too, together with computers: *Host multiplayer* turns the phone into the host (keep the app open
+while you host, the game runs on your phone), *Join* finds games on your Wi-Fi or takes the host's address.
+The app does the networking itself (`android/src/.../Net.java`) and the game side is `game/cyc/mobile.py`.
 
 ## The game window
 

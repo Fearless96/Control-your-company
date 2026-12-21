@@ -63,6 +63,8 @@ public class MainActivity extends Activity {
     String bundled;              // game version inside the APK
     volatile String remoteVersion;
     volatile JSONObject apkUpdate;
+    final Net net = new Net();
+    android.net.wifi.WifiManager.MulticastLock multicast;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -118,6 +120,30 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         if (web != null) web.evaluateJavascript("window.CYC_BRIDGE && CYC_BRIDGE.saveNow && CYC_BRIDGE.saveNow()", null);
+    }
+
+    @Override
+    protected void onDestroy() {
+        net.hostStop();
+        net.close();
+        if (multicast != null && multicast.isHeld()) multicast.release();
+        super.onDestroy();
+    }
+
+    /** While this phone hosts a game: keep the screen on and hear "find games" requests. */
+    void hosting(boolean on) {
+        runOnUiThread(() -> {
+            if (on) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        });
+        try {
+            if (multicast == null) {
+                android.net.wifi.WifiManager w = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+                multicast = w.createMulticastLock("cyc-discovery");
+                multicast.setReferenceCounted(false);
+            }
+            if (on) multicast.acquire(); else if (multicast.isHeld()) multicast.release();
+        } catch (Exception e) { /* discovery is optional */ }
     }
 
     @Override
@@ -362,6 +388,58 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void openUrl(String url) {
             if (url != null && (url.startsWith("https://") || url.startsWith("http://"))) MainActivity.this.openUrl(url);
+        }
+
+        // ---- multiplayer (see Net.java and game/cyc/mobile.py)
+        @JavascriptInterface
+        public String localIp() { return Net.localIp(); }
+
+        @JavascriptInterface
+        public String netConnect(String host, int port, String hello) { return net.connect(host, port, hello); }
+
+        @JavascriptInterface
+        public String netSend(String line) { return net.send(line); }
+
+        @JavascriptInterface
+        public String netRecv(int timeoutMs) { return net.recv(Math.min(Math.max(timeoutMs, 0), 30000)); }
+
+        @JavascriptInterface
+        public void netClose() { net.close(); }
+
+        @JavascriptInterface
+        public String netDiscover(int timeoutMs) {
+            hosting(net.hosting());     // makes sure the multicast lock exists
+            try {
+                if (multicast != null) multicast.acquire();
+                return net.discover(Math.min(Math.max(timeoutMs, 200), 5000));
+            } finally {
+                if (multicast != null && !net.hosting()) multicast.release();
+            }
+        }
+
+        @JavascriptInterface
+        public String hostStart(int port) {
+            String err = net.hostStart(port);
+            if (err.isEmpty()) hosting(true);
+            return err;
+        }
+
+        @JavascriptInterface
+        public String hostPoll() { return net.hostPoll(); }
+
+        @JavascriptInterface
+        public void hostSend(int id, String line) { net.hostSend(id, line); }
+
+        @JavascriptInterface
+        public void hostClose(int id) { net.hostClose(id); }
+
+        @JavascriptInterface
+        public void hostInfo(String json) { net.hostInfo(json); }
+
+        @JavascriptInterface
+        public void hostStop() {
+            net.hostStop();
+            hosting(false);
         }
 
         @JavascriptInterface

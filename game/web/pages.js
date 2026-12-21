@@ -50,11 +50,11 @@ route(/^\/mail(?:\/(.+))?$/, (id) => {
   const sel = id ? list.find((m) => m.id === id) : null;
   const pc = page('Mail', `<button class="btn" data-run="read all">Mark all read</button>`);
   pc.innerHTML = `<div class="tabs"><a class="${box === 'inbox' ? 'active' : ''}" data-box="inbox">Inbox <span class="count">${c.inbox.filter((m) => !m.read).length}</span></a><a class="${box === 'outbox' ? 'active' : ''}" data-box="outbox">Sent</a></div>
-    <div class="grid2" style="grid-template-columns: 420px 1fr"><div class="panel flush" style="max-height:calc(100vh - 210px);overflow:auto">
+    <div class="grid2 split ${sel ? 'has-sel' : ''}" style="grid-template-columns: 420px 1fr"><div class="panel flush" style="max-height:calc(100vh - 210px);overflow:auto">
       ${list.length ? list.map((m) => `<a class="conv ${sel && sel.id === m.id ? 'active' : ''}" href="#/mail/${m.id}" style="display:block;padding:9px 12px;border-bottom:1px solid var(--line-soft);color:var(--text)">
         <div class="flex"><b class="grow ell" style="${m.read === false ? '' : 'font-weight:400'}">${esc(m.from || m.to)}</b><span class="small muted">${esc(fmtDay(m.day))}</span></div>
         <div class="ell small ${m.read === false ? '' : 'muted'}">${m.read === false ? '● ' : ''}${gt(m.subject)}</div></a>`).join('') : '<div class="empty">No mail.</div>'}</div>
-      <div class="panel">${sel ? `<h2>${gt(sel.subject)}</h2><div class="small muted" style="margin-bottom:10px">${box === 'inbox' ? 'From' : 'To'} ${esc(sel.from || sel.to)} · ${esc(fmtDay(sel.day, true))}${sel.ref ? ' · about ' + esc(sel.ref) : ''}</div><pre class="gt" style="font-family:inherit;font-size:14px">${gt(sel.body)}</pre>${mailActions(sel)}` : '<div class="empty">Select a message.</div>'}</div></div>`;
+      <div class="panel">${sel ? `<a class="m-back" href="#/mail">‹ ${box === 'inbox' ? 'Inbox' : 'Sent'}</a><h2>${gt(sel.subject)}</h2><div class="small muted" style="margin-bottom:10px">${box === 'inbox' ? 'From' : 'To'} ${esc(sel.from || sel.to)} · ${esc(fmtDay(sel.day, true))}${sel.ref ? ' · about ' + esc(sel.ref) : ''}</div><pre class="gt" style="font-family:inherit;font-size:14px">${gt(sel.body)}</pre>${mailActions(sel)}` : '<div class="empty">Select a message.</div>'}</div></div>`;
   $$('[data-box]', pc).forEach((a) => { a.onclick = () => { PREF.set('mailbox', a.dataset.box); location.hash = '#/mail'; render(); }; });
   if (sel && box === 'inbox' && sel.read === false) run('read ' + sel.id, { show: 'none' });
 });
@@ -371,7 +371,7 @@ route(/^\/planning$/, () => {
   const c = co();
   const H = 8; const clock = (h) => String(8 + h).padStart(2, '0') + ':00';
   const start = PREF.get('plan-offset', 0);
-  const days = workdays(S.day + start, 5);
+  const days = workdays(S.day + start, isPhone() ? 1 : 5);      // a phone shows one day at a time
   // technicians first, each followed by the apprentices who work with them
   const all = vals(c.employees).filter((e) => e.role !== 'office');
   const techs = [];
@@ -379,7 +379,8 @@ route(/^\/planning$/, () => {
   all.filter((a) => a.role === 'apprentice' && !techs.includes(a)).forEach((a) => techs.push(a));
   const wos = vals(c.workorders).filter((w) => ACTIVE_WO.includes(w.status));
   const pool = wos.filter((w) => w.scheduled == null);
-  const pc = page('Planning board', `<button class="btn" id="plPrev">‹ Week</button><button class="btn" id="plToday">Today</button><button class="btn" id="plNext">Week ›</button>`);
+  const unit = isPhone() ? 'Day' : 'Week';
+  const pc = page('Planning board', `<button class="btn" id="plPrev">‹ ${unit}</button><button class="btn" id="plToday">Today</button><button class="btn" id="plNext">${unit} ›</button>`);
   const slotsOn = (w, d) => (w._slots || []).filter((s) => s[0] === d);
   const appt = (w, s) => {
     const late = w._mat != null && w._mat > s[0];
@@ -400,7 +401,7 @@ route(/^\/planning$/, () => {
     return out.join('');
   };
   const hourHead = `<div class="hours">${[0, 2, 4, 6].map((h) => `<span style="left:${(h / H) * 100}%">${8 + h}</span>`).join('')}</div>`;
-  pc.innerHTML = `<p class="small muted" style="margin-top:-6px">A working day has 8 hours (08:00-16:00). A job takes its work hours divided by the number of people on it. Drag a work order onto an employee at the hour it should start; a person or van that is already planned at that time cannot be planned again. One van can do several jobs a day, one after another. Drop a planned job on an apprentice to add them to the crew. 📦 marks a job whose materials arrive later.</p>
+  pc.innerHTML = `<p class="small muted" style="margin-top:-6px">A working day has 8 hours (08:00-16:00). A job takes its work hours divided by the number of people on it. ${isPhone() ? 'Tap a job to plan it: choose the day, start time, crew and van on its work order. One van can do several jobs a day, one after another. 📦 marks a job whose materials arrive later.' : `Drag a work order onto an employee at the hour it should start; a person or van that is already planned at that time cannot be planned again. One van can do several jobs a day, one after another. Drop a planned job on an apprentice to add them to the crew. 📦 marks a job whose materials arrive later.`}</p>
   <div class="plan-wrap"><div class="plan-pool"><div class="ph">To plan (${pool.length})</div>
     ${pool.length ? sortBy(pool, (w) => w.promised).map((w) => `<div class="pool-card s-planning" draggable="true" data-wo="${w.id}"><div class="t">${w.id} · ${esc(jobName(w.job))}</div><div>${esc(cust(w.customer).name)}, ${esc(cust(w.customer).city)}</div><div class="muted">promised ${esc(fmtDay(w.promised))} · ${w.hours_total} h work · ${w._hours} h with ${w.crew.length || ST.jobs[w.job].crew} ${(w.crew.length || ST.jobs[w.job].crew) > 1 ? 'people' : 'person'}</div>${w._mat != null ? `<div class="mat">📦 materials ${esc(fmtDay(w._mat))}</div>` : ''}${(w._blockers || []).filter((b) => !/not scheduled|no crew|vehicle|materials not delivered/i.test(b)).slice(0, 1).map((b) => `<div class="blocker">${esc(b)}</div>`).join('')}</div>`).join('') : '<div class="empty">Everything is planned.</div>'}</div>
     <div class="board hourly"><table><thead><tr><th style="width:150px">Employee</th>${days.map((d) => `<th class="${d === S.day ? 'today' : ''}">${WD[dayDate(d).getUTCDay()]} ${dayDate(d).getUTCDate()} ${MON[dayDate(d).getUTCMonth()]}${hourHead}</th>`).join('')}</tr></thead><tbody>
@@ -416,8 +417,13 @@ route(/^\/planning$/, () => {
     <div class="legend small"><span><i class="lg s-scheduled"></i>planned</span><span><i class="lg s-in_progress"></i>in progress</span><span><i class="lg blocked"></i>problem</span><span><i class="lg dl"></i>delivery for a job</span><span><i class="lg dl stock"></i>delivery for stock</span><span><i class="lg dl late"></i>delivery late</span><span><i class="lg dl rent"></i>rental arrives</span></div>
     <div class="panel" style="margin-top:14px"><h2>Vans</h2>${table(['Vehicle', 'Type', 'Cargo', ...days.map((d) => `${WD[dayDate(d).getUTCDay()]} ${dayDate(d).getUTCDate()}`)], vals(c.vehicles).map((v) => tr([v.id, esc(ST.vehicles[v.type].name), ST.vehicles[v.type].cargo,
       ...days.map((d) => { const jobs = sortBy(wos.filter((w) => w.vehicle === v.id).flatMap((w) => slotsOn(w, d).map((s) => [s[1], `${w.id} ${clock(s[1]).slice(0, 2)}-${clock(s[2]).slice(0, 2)}`])), (x) => x[0]); return jobs.length ? jobs.map((x) => `<span class="chip">${x[1]}</span>`).join(' ') : '<span class="muted">-</span>'; })])))}</div>`;
-  $('#plPrev').onclick = () => { PREF.set('plan-offset', Math.max(0, start - 7)); render(); };
-  $('#plNext').onclick = () => { PREF.set('plan-offset', start + 7); render(); };
+  const step = (dir) => {
+    if (!isPhone()) return start + 7 * dir;
+    let d = days[0] + dir; while (isWeekend(d)) d += dir;
+    return d - S.day;
+  };
+  $('#plPrev').onclick = () => { PREF.set('plan-offset', Math.max(0, step(-1))); render(); };
+  $('#plNext').onclick = () => { PREF.set('plan-offset', step(1)); render(); };
   $('#plToday').onclick = () => { PREF.set('plan-offset', 0); render(); };
   $$('[draggable][data-wo]', pc).forEach((el) => {
     el.addEventListener('dragstart', (e) => { const from = el.closest('td.cell'); e.dataTransfer.setData('text/plain', el.dataset.wo + '|' + ((from && from.dataset.emp) || '')); e.dataTransfer.effectAllowed = 'move'; });
