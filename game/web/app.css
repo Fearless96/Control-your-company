@@ -487,3 +487,10 @@ html[data-theme="dark"] .badge.missed-old { background: #2a3236; color: #9aa7ad;
 
 .req-banner { border-left: 4px solid var(--accent, #2a7ae2); }
 .req-banner p { margin: 6px 0; }
+
+ol.items { margin: 4px 0 6px; padding-left: 20px; } ol.items li { margin: 2px 0; }
+.sup-tbl { width: 100%; border-collapse: collapse; } .sup-tbl td, .sup-tbl th { padding: 6px 8px; border-bottom: 1px solid var(--line, #e3e8ea); text-align: left; }
+.sup-tbl .r { text-align: right; } .sup-tbl tr.muted { opacity: .55; } .sup-opt { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+@media (max-width: 700px) { .sup-tbl td:nth-child(5), .sup-tbl th:nth-child(5) { display: none; } }
+.sup-opt input[type=radio] { width: auto; flex: none; margin: 0; }
+.sup-opt { justify-content: flex-start; text-align: left; }

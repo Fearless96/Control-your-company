@@ -793,7 +793,8 @@ def cmd_requests(g, pid, comp, args, rest):
         cu = comp["customers"][r["customer"]]
         m = g.s["world"]["products"].get(r["model"]) if r["model"] else None
         kind = c("competitive", "magenta") if r.get("lead") else c("RFQ", "magenta") if r.get("rfq") else ""
-        rows.append([r["id"], cu["name"][:20], cu["city"], data.JOBS[r["job"]]["name"], (m["name"] if m else "-"),
+        more = len(r.get("extras") or [])
+        rows.append([r["id"], cu["name"][:20], cu["city"], data.JOBS[r["job"]]["name"][:26] + (c(" +%d" % more, "cyan") if more else ""), (m["name"] if m else "-"),
                      fmt_day(r["desired"])[4:], fmt_day(r["expires"])[4:], r["status"], kind])
     return table(["ID", "Customer", "City", "Job", "Wished system", "Wants start", "Quote before", "Status", ""], rows) if rows else "No open requests. Try 'prospect', 'advertise' or calling customers."
 
@@ -841,7 +842,7 @@ def cmd_estimate(g, pid, comp, args, rest):
              "Customer: %s (%s), %s, %s - %d km" % (cu["name"], cu["type"], cu["street"], cu["city"], dist),
              "Contact: %s, %s, %s" % (cu["contact"], cu["email"], cu["phone"]),
              "Wants start around %s; quote before %s; status %s; source %s" % (fmt_day(r["desired"]), fmt_day(r["expires"]), r["status"], r["source"]),
-             "Labour: %d h, minimum crew %d, vehicle cargo class %d" % (job["hours"], job["crew"], job["cargo"])]
+             "Labour: %d h, minimum crew %d, vehicle cargo class %d" % (data.job_hours(r["job"], r["qty"]), job["crew"], job["cargo"])]
     if cu.get("building"):
         lines.insert(2, "Site: %s%s, %s district%s" % (cu["building"], " (floor %d)" % cu["floor"] if cu.get("floor") else "",
                                                        cu.get("district", "?"), ", city centre (parking!)" if cu.get("centre") else ""))
@@ -851,48 +852,74 @@ def cmd_estimate(g, pid, comp, args, rest):
             fmt_day(ld["deadline"]) if ld else "?"), "magenta"))
     if r.get("rfq"):
         lines.append(c("RFQ: another company asks you to quote as subcontractor. They decide when you quote.", "magenta"))
-    prod = 0
-    lead = 2
-    if job["system"]:
-        if model:
-            status = model["status"]
+    from . import supply
+    items = co.request_items(r)
+    if len(items) > 1:
+        lines.append(c("COMBINED ORDER: %d jobs in one quote (one total price)." % len(items), "cyan"))
+    if r.get("note"):
+        lines.append("Customer note: %s" % r["note"])
+    prod = mat = labour_cost = 0
+    hours_all, days_all, lead = 0, 0.0, 2
+    models = [model["id"] if model else None] + [None] * (len(items) - 1)
+    for k, it in enumerate(items):
+        j = data.JOBS[it["job"]]
+        m = model if k == 0 else (g.s["world"]["products"].get(it["model"]) if it["model"] else None)
+        if k and j["system"] and (not m or m["status"] == "discontinued"):
+            m = world.successor(g, m) if m else world.newest_model(g, j["system"])
+        models[k] = m["id"] if m else None
+        h = data.job_hours(it["job"], it["qty"])
+        hours_all += h
+        days_all += h / (8.0 * j["crew"])
+        mt = data.job_materials(it["job"], it["qty"])
+        mat += mt
+        labour_cost += h * 32
+        if len(items) > 1:
+            lines.append(c("%d. %s" % (k + 1, co.item_text(g, dict(it, model=None))), "b") + " - %d h, crew %d, cargo %d" % (h, j["crew"], j["cargo"]))
+        elif j.get("qty_range"):
+            lines.append("Size: %s" % co.item_text(g, dict(it, model=None)))
+        if j["system"] and m:
+            status = m["status"]
             if status == "eol":
-                status = c("end of life, discontinued %s" % fmt_day(model["discontinue_day"]), "yellow")
+                status = c("end of life, discontinued %s" % fmt_day(m["discontinue_day"]), "yellow")
             elif status == "discontinued":
                 status = c("DISCONTINUED - offer the successor", "red")
-            prod = world.product_price(g, model) * r["qty"]
-            lead = max(lead, model["lead"])
-            stock = comp["inventory"].get(model["id"], 0)
-            lines.append("System: %s [%s] x%d = %s, lead %d working days (%s)%s" % (
-                model["name"], model["id"], r["qty"], money(prod), model["lead"], status,
-                ", %d in stock" % stock if stock else ""))
-            succ = world.successor(g, model)
-            if succ and succ["id"] != model["id"]:
+            pp = world.product_price(g, m) * it["qty"]
+            prod += pp
+            days = supply.best_days(g, m, it["qty"])
+            lead = max(lead, days)
+            stock = comp["inventory"].get(m["id"], 0)
+            lines.append("  System: %s [%s] x%d = %s, delivery from %d working days (%s)%s" % (
+                m["name"], m["id"], it["qty"], money(pp), days, status, ", %d in your stock" % stock if stock else ""))
+            succ = world.successor(g, m)
+            if succ and succ["id"] != m["id"]:
                 lines.append("  Newer alternative: %s [%s] %s" % (succ["name"], succ["id"], money(world.product_price(g, succ))))
-    lines.append("Materials: %s" % money(job["materials"]))
-    labour_cost = job["hours"] * 32
-    travel = math.ceil(job["hours"] / (8.0 * job["crew"])) * dist * 2 * 0.35
-    cost = prod + job["materials"] + labour_cost + travel
-    fair = world.fair_price(g, r["job"], model["id"] if model else None, r["qty"])
-    lines.append("Your cost (labour %s, travel %s): %s" % (money(labour_cost), money(travel), c(money(cost), "b")))
+    lines.append("Materials: %s" % money(mat))
+    travel = math.ceil(days_all) * dist * 2 * 0.35
+    cost = prod + mat + labour_cost + travel
+    fair = co.request_fair(g, r, models)
+    lines.append("Your cost (labour %d h %s, travel %s): %s" % (hours_all, money(labour_cost), money(travel), c(money(cost), "b")))
     lines.append("Typical market price: %s (customers vary; reputation and subsidies matter)" % c(money(fair), "b"))
     earliest = add_workdays(day, lead + 1)
     lines.append("Earliest realistic start: %s" % fmt_day(earliest))
-    certs, tools = world.job_requirements(g, r["job"])
     have_c = set()
     for e in comp["employees"].values():
         have_c |= set(e["certs"])
-    probs = []
-    if job["field"] not in comp["fields"]:
-        probs.append("no %s license" % data.FIELDS[job["field"]]["name"])
-    probs += ["nobody has '%s'" % data.COURSES[x]["name"] for x in certs if x not in have_c]
     from . import commands_rental
     have_t = commands_rental.tools_any(comp)
-    probs += ["missing tool '%s'" % data.TOOLS[t]["name"] for t in tools if not have_t.get(t)]
-    if not any(data.VEHICLES[v["type"]]["cargo"] >= job["cargo"] for v in comp["vehicles"].values()):
-        probs.append("no vehicle with cargo class %d" % job["cargo"])
-    if world.job_banned(g, r["job"]):
-        probs.append("this job is BANNED by regulation")
+    probs = []
+    for it in items:
+        j = data.JOBS[it["job"]]
+        certs, tools = world.job_requirements(g, it["job"])
+        pre = (j["name"] + ": ") if len(items) > 1 else ""
+        if j["field"] not in comp["fields"]:
+            probs.append("%sno %s license" % (pre, data.FIELDS[j["field"]]["name"]))
+        probs += ["%snobody has '%s'" % (pre, data.COURSES[x]["name"]) for x in certs if x not in have_c]
+        probs += ["%smissing tool '%s'" % (pre, data.TOOLS[t]["name"]) for t in tools if not have_t.get(t)]
+        if not any(data.VEHICLES[v["type"]]["cargo"] >= j["cargo"] for v in comp["vehicles"].values()):
+            probs.append("%sno vehicle with cargo class %d" % (pre, j["cargo"]))
+        if world.job_banned(g, it["job"]):
+            probs.append("%sthis job is BANNED by regulation" % pre)
+    probs = list(dict.fromkeys(probs))
     lines.append(("Requirements: " + c("OK", "green")) if not probs else c("Requirements missing: " + "; ".join(probs), "yellow"))
     lines.append("Quote it: quote %s <price> start=<date> [valid=<date>] [model=<id>]  - or build a calculation: calc new %s" % (r["id"], r["id"]))
     return "\n".join(lines)
@@ -917,7 +944,7 @@ def cmd_quote(g, pid, comp, args, rest):
             need(q["status"] == "countered", "There is no counter offer on %s" % q["id"])
             wo = co.accept_quote(g, comp, q, q["counter"])
             co.sent(g, comp, cu["email"], "Re: quote %s" % q["id"], "We accept your offer of %s." % money(q["price"]))
-            return "Deal at %s. Work order %s created - plan it with 'plan %s'." % (money(q["price"]), wo["id"], wo["id"])
+            return "Deal at %s. Work order %s created - plan it with 'plan %s'." % (money(q["price"]), ", ".join(wo.get("bundle") or [wo["id"]]), wo["id"])
         if sub == "counter":
             need(q["status"] == "countered", "There is no counter offer on %s" % q["id"])
             need(len(args) >= 3, "Usage: quote counter <quote> <price>")
@@ -936,7 +963,8 @@ def cmd_quote(g, pid, comp, args, rest):
     need(len(args) >= 2, "Usage: quote <request> <price> [start=+10] [model=M12]")
     r = find(comp["requests"], args[0], "request")
     need(r["status"] == "open", "Request %s is %s" % (r["id"], r["status"]))
-    need(not world.job_banned(g, r["job"]), "This job type is banned by a regulation. Refuse the request.")
+    for it in co.request_items(r):
+        need(not world.job_banned(g, it["job"]), "%s is banned by a regulation. Refuse the request." % data.JOBS[it["job"]]["name"])
     kv, pos = kv_args(args[1:])
     price = to_amount(pos[0])
     job = data.JOBS[r["job"]]
@@ -949,7 +977,6 @@ def cmd_quote(g, pid, comp, args, rest):
             succ = world.successor(g, model)
             raise GameError("%s is discontinued. Quote a successor, e.g. model=%s (%s)" % (model["name"], succ["id"], succ["name"]))
         model_id = model["id"]
-        lead = model["lead"]
     start = parse_day(kv.get("start", pos[1] if len(pos) > 1 else "+%d" % (lead + 3)), day)
     need(start >= day, "Start date is in the past")
     cl = next((x for x in comp["calcs"].values() if x["request"] == r["id"] and x["status"] == "draft"), None)
@@ -957,6 +984,9 @@ def cmd_quote(g, pid, comp, args, rest):
         cl = calc.new_calc(g, comp, r, model_id)
     cl["model"] = model_id
     calc.rebuild(g, comp, cl)
+    lead = calc.lead_days(g, comp, cl)
+    if "start" not in kv and len(pos) < 2:
+        start = max(start, add_workdays(day, lead + 3))
     cl["fixed_price"] = price
     cl["start"] = start
     if "valid" in kv:
@@ -966,7 +996,7 @@ def cmd_quote(g, pid, comp, args, rest):
     cu = comp["customers"][r["customer"]]
     warn = ""
     if start < add_workdays(day, lead):
-        warn = c("\nWarning: the product has a %d working day lead time - you may not make that start date." % lead, "yellow")
+        warn = c("\nWarning: the products take %d working days to arrive - you may not make that start date." % lead, "yellow")
     return "Quote %s sent to %s (%s): %s excl. VAT, start %s, valid until %s (calculation %s).%s" % (
         q["id"], cu["name"], cu["email"], money(q["price"]), fmt_day(start), fmt_day(q["valid_until"]), cl["id"], warn)
 
@@ -1305,7 +1335,7 @@ def cmd_order(g, pid, comp, args, rest):
     need(not credit_hold(g, comp), "The wholesaler refuses: you have bills more than 30 days overdue (credit hold).")
     job = data.JOBS[w["job"]]
     day = g.s["day"]
-    cost = job["materials"]
+    cost = data.job_materials(w["job"], w["qty"])
     lead = 2
     item, name, from_stock = None, "Materials pack", False
     if job["system"]:
@@ -1331,10 +1361,24 @@ def cmd_order(g, pid, comp, args, rest):
 def _make_po(g, comp, kind, item, qty, net, lead, name, wo=None, bill=False, vehicle=None, sup=None):
     """Place a purchase order. Net prices are before contract discount and VAT."""
     sells = {"product": "products", "tool": "tools", "vehicle": "vehicles"}[kind]
+    from . import supply
+    m = g.s["world"]["products"].get(item) if kind == "product" and item else None
+    if m and not sup:
+        sup = supply.best(g, m, qty)
+        need(sup, "No supplier can deliver %s at the moment." % m["name"])
     sup = sup or data.DEFAULT_SUPPLIER[sells]
     spec = data.SUPPLIERS[sup]
+    if m:
+        days, how = supply.quote(g, sup, m, qty)
+        if days is None:
+            alt = [o for o in supply.options(g, m, qty) if o["days"] is not None]
+            raise GameError("%s cannot deliver %s (%s).%s" % (spec["name"], m["name"], how, (
+                " Try: " + ", ".join("supplier=%s (%d days, %s)" % (o["supplier"], o["days"], o["how"]) for o in alt)) if alt else ""))
+        lead = max(lead if not item else 0, days)
+        supply.take(g, sup, m, qty)
+    else:
+        lead = contracts.lead(sup, lead)
     net = contracts.price(g, comp, sup, net)
-    lead = contracts.lead(sup, lead)
     day = g.s["day"]
     promised = add_workdays(day, lead)
     arrival = promised
@@ -1360,7 +1404,7 @@ def _make_po(g, comp, kind, item, qty, net, lead, name, wo=None, bill=False, veh
 
 def _supplier_arg(kv, sells):
     if "supplier" not in kv:
-        return data.DEFAULT_SUPPLIER[sells]
+        return None if sells == "products" else data.DEFAULT_SUPPLIER[sells]     # products: the best one is chosen
     sup = contracts.supplier_key(kv["supplier"])
     need(sup and data.SUPPLIERS[sup]["sells"] == sells, "Unknown supplier for %s. See 'suppliers'." % sells)
     return sup

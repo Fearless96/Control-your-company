@@ -39,7 +39,7 @@ def maybe_competitive(g, comp, req):
     random.shuffle(rivals)
     lid = g.new_id("L")
     lead = {"id": lid, "requests": {comp["id"]: req["id"]}, "deadline": add_workdays(req["expires"], 1),
-            "npc": round(world.fair_price(g, req["job"], req["model"], req["qty"]) * random.uniform(0.88, 1.2)),
+            "npc": round(co.request_fair(g, req) * random.uniform(0.88, 1.2)),
             "status": "open", "customer": cust["name"], "job": req["job"]}
     contractors(g)
     g.s["world"]["leads"][lid] = lead
@@ -47,7 +47,8 @@ def maybe_competitive(g, comp, req):
     for other in rivals[:2]:
         cu = co.add_customer(g, other, cust["name"], cust["type"], cust["city"], contact=cust["contact"], email=cust["email"],
                              tel=cust["phone"], addr=cust["street"], building=cust.get("building"), floor=cust.get("floor", 0))
-        r2 = co.new_request(g, other, cu["id"], req["job"], source="competitive request", model_id=req["model"])
+        r2 = co.new_request(g, other, cu["id"], req["job"], source="competitive request", model_id=req["model"], qty=req["qty"],
+                            extras=req.get("extras") or [], wish=req.get("wish") or False)
         r2.update({"desired": req["desired"], "budget": req["budget"], "expires": req["expires"], "qty": req["qty"], "lead": lid})
         lead["requests"][other["id"]] = r2["id"]
         g.company_event(other, c("COMPETITIVE", "magenta") + " %s asks several companies to quote (%s). Lowest good offer wins on %s." % (

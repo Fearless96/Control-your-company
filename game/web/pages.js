@@ -80,7 +80,7 @@ route(/^\/requests$/, () => {
     <div class="panel flush">${table(['Request', 'Customer', 'City', 'Job', 'Wished system', 'Wants start', 'Quote before', 'Market price', 'Status', ''], list.map((r) => {
       const cu = cust(r.customer); const m = prod(r.model);
       const late = r.status === 'open' && r.expires <= S.day + 1;
-      return tr([`<b>${r.id}</b>`, esc(cu.name), esc(cu.city), esc(jobName(r.job)) + (r._banned ? ' <span class="badge cancelled">banned</span>' : ''), m ? esc(m.name) : '<span class="muted">-</span>',
+      return tr([`<b>${r.id}</b>`, esc(cu.name), esc(cu.city), esc(jobName(r.job)) + (sizeText(r.job, r.qty) ? ` <span class="small muted">· ${esc(sizeText(r.job, r.qty))}</span>` : '') + ((r.extras || []).length ? ` <span class="badge rfq" title="${esc('Combined order: ' + reqItems(r).map((x) => jobName(x.job)).join(' + '))}">+${r.extras.length} more</span>` : '') + wishBadge(r) + (r._banned ? ' <span class="badge cancelled">banned</span>' : ''), m ? esc(m.name) : '<span class="muted">-</span>',
         esc(fmtDay(r.desired)), late ? `<b class="t-red">${esc(fmtDay(r.expires))}</b>` : esc(fmtDay(r.expires)), { r: r._fair ? money(r._fair) : '-' }, badge(r.status),
         (r.lead ? badge('competitive') : '') + (r.rfq ? badge('rfq', 'RFQ') : '') + (r.status === 'open' ? ` <button class="btn sm primary" data-req="${r.id}">Handle</button>` : '')]);
     }), { empty: 'No open requests. Try a cold call, advertising or calling your customers.' })}</div>`;
@@ -97,10 +97,13 @@ async function requestDialog(rid) {
   const est = await api.post('cmd', { lines: ['estimate ' + rid], state: false });
   const fair = r._fair || 1000;
   const existing = vals(c.calcs).find((x) => x.request === rid && x.status === 'draft');
-  const m = modal({ title: `Request ${rid} - ${jobName(r.job)}`, wide: true, body: `
+  const m = modal({ title: `Request ${rid} - ${jobName(r.job)}${(r.extras || []).length ? ` + ${r.extras.length} more` : ''}`, wide: true, body: `
     <div class="grid2"><div>
       <div class="kv"><div>Customer</div><div><a href="#/customers/${cu.id}">${esc(cu.name)}</a> (${esc(cu.type)})</div><div>Address</div><div>${esc(cu.street)}, ${esc(cu.city)}</div>
       <div>Contact</div><div>${esc(cu.contact)} · ${esc(cu.phone)}</div><div>Wants start</div><div>${esc(fmtDay(r.desired, true))}</div><div>Quote before</div><div><b>${esc(fmtDay(r.expires, true))}</b></div></div>
+      ${(r.extras || []).length ? `<div class="section-title">Combined order: one quote for everything</div><ol class="items">${reqItems(r).map((x) => `<li><b>${esc(jobName(x.job))}</b>${sizeText(x.job, x.qty) ? ' · ' + esc(sizeText(x.job, x.qty)) : ''}${prod(x.model) ? ' · ' + esc(prod(x.model).name) : ''}</li>`).join('')}</ol><p class="small muted">Your price covers all of it. When they accept, each job becomes its own work order.</p>`
+        : sizeText(r.job, r.qty) ? `<p class="small">Size: <b>${esc(sizeText(r.job, r.qty))}</b></p>` : ''}
+      ${r.note ? `<p class="small">${wishBadge(r)} “${esc(r.note)}”</p>` : ''}
       ${r.lead ? `<p class="small">${badge('competitive')} The customer also asked other companies. The lowest good offer wins.</p>` : ''}
       ${r.rfq ? `<p class="small">${badge('rfq', 'RFQ')} Another company asks you to quote as their subcontractor.</p>` : ''}
       <div class="section-title">Quick quote</div>
@@ -113,6 +116,39 @@ async function requestDialog(rid) {
       { label: 'Send quote', cls: 'primary', onClick: (close, bg) => { close(); run(`quote ${rid} ${$('#qPrice', bg).value} start=${$('#qStart', bg).value} valid=${$('#qValid', bg).value}`); } }] });
   return m;
 }
+// size of a job ("12 fittings") and the items of a combined order
+function sizeText(job, qty) {
+  const j = ST.jobs[job] || {}; const unit = j.unit || 'unit';
+  return (j.qty_range || qty > 1) ? `${qty} ${unit}${qty !== 1 && !unit.endsWith('s') ? 's' : ''}` : '';
+}
+function reqItems(r) { return [{ job: r.job, model: r.model, qty: r.qty }].concat(r.extras || []); }
+const WISH = { urgent: ['urgent', 'warning'], price: ['price-driven', 'cancelled'], premium: ['wants top quality', 'ok'], flexible: ['flexible date', 'paid'], evening: ['call first', 'draft'] };
+function wishBadge(r) { const w = WISH[r.wish]; return w ? ` <span class="badge ${w[1]}" title="${esc(r.note || '')}">${w[0]}</span>` : ''; }
+// choose a supplier: shows each supplier's stock and delivery time for the product
+async function supplierForm(title, mid, qty, fields, button) {
+  const sup = Object.entries(ST.suppliers).filter(([, s]) => s.sells === 'products').map(([k, s]) => [k, s.name]);
+  if (!mid) return form(title, (fields || []).concat([{ name: 'sup', label: 'Supplier', type: 'select', options: [['', 'Automatic: standard wholesaler, or the fastest'], ...sup] }]), button || 'Order', 'Only installation materials: delivered in about 2 working days.');
+  let d = null;
+  try { const r = await api.post('cmd', { lines: [`supply ${mid} ${qty} json`], state: false }); d = JSON.parse(plain(r.out).trim()); } catch (e) { d = null; }
+  if (!d) return form(title, (fields || []).concat([{ name: 'sup', label: 'Supplier', type: 'select', options: [['', 'Automatic'], ...sup] }]), button || 'Order');
+  const opts = d.options.slice().sort((a, b) => (a.days == null) - (b.days == null) || (a.days || 0) - (b.days || 0));
+  const best = d.options.find((o) => o.supplier === d.best);
+  const rows = opts.map((o) => `<tr class="${o.days == null ? 'muted' : ''}"><td><label class="sup-opt"><input type="radio" name="supPick" value="${o.supplier}" ${o.days == null ? 'disabled' : ''}> ${esc(o.name)}</label></td>
+    <td class="r">${o.stock == null ? '-' : o.stock}</td><td class="r">${o.days == null ? '-' : money(o.total)}</td><td>${o.days == null ? 'cannot deliver' : `<b>${o.days}</b> working day${o.days === 1 ? '' : 's'}`}</td><td class="small muted">${esc(o.how)}</td></tr>`).join('');
+  const body = `<p class="small muted">${esc(d.name)} ×${d.qty}. Every supplier has its own stock: from the shelf it comes in a day or a few, otherwise it is ordered from the factory.</p>
+    <table class="tbl sup-tbl"><thead><tr><th>Supplier</th><th class="r">In stock</th><th class="r">Price excl. VAT</th><th>Delivery</th><th></th></tr></thead><tbody>
+    <tr><td colspan="5"><label class="sup-opt"><input type="radio" name="supPick" value="" checked> <b>Automatic</b>: ${best ? `${esc(best.name)}, ${best.days} working day${best.days === 1 ? '' : 's'}` : 'nobody can deliver now'}</label></td></tr>${rows}</tbody></table>`;
+  return new Promise((resolve) => {
+    let done = false;
+    const fhtml = (fields || []).map((f) => `<label class="f"><span>${esc(f.label)}</span><input name="${f.name}" type="${f.type || 'text'}" value="${esc(String(f.value ?? ''))}" ${f.min != null ? `min="${f.min}"` : ''}></label>`).join('');
+    const m = modal({ title, wide: true, body: (fhtml ? `<div class="form-grid">${fhtml}</div>` : '') + body,
+      buttons: [{ label: 'Cancel', onClick: (close) => { done = true; close(); resolve(null); } },
+        { label: button || 'Order', cls: 'primary', onClick: (close, bg) => { const v = { sup: ($('input[name=supPick]:checked', bg) || {}).value || '' }; (fields || []).forEach((f) => { v[f.name] = $(`[name=${f.name}]`, bg).value; }); done = true; close(); resolve(v); } }] });
+    const obs = new MutationObserver(() => { if (!document.body.contains(m.el)) { obs.disconnect(); if (!done) resolve(null); } });
+    obs.observe($('#modal-root'), { childList: true });
+  });
+}
+const supArg = (v) => (v && v.sup ? ` supplier=${v.sup}` : '');
 async function addRequestDialog() {
   const c = co();
   const jobs = Object.entries(ST.jobs).filter(([, j]) => !j.maint && c.fields.includes(j.field));
@@ -299,7 +335,7 @@ route(/^\/wo$/, () => {
     <div class="panel flush">${table(['WO', 'Customer', 'City', 'Job', 'Price', 'Status', 'Date', 'Crew', 'Vehicle', 'Materials', 'Progress', 'Problems'], list.map((w) => {
       const cu = cust(w.customer);
       const v = w.vehicle && c.vehicles[w.vehicle];
-      return tr([`<b>${w.id}</b>`, esc(cu.name), esc(cu.city), esc(jobName(w.job)), { r: money(w.price) }, badge(w.status) + ' ' + missedTag(w), w.scheduled != null ? esc(fmtDay(w.scheduled)) : `<span class="muted">promised ${esc(fmtDay(w.promised))}</span>`,
+      return tr([`<b>${w.id}</b>`, esc(cu.name), esc(cu.city), esc(jobName(w.job)) + (sizeText(w.job, w.qty) ? ` <span class="small muted">· ${esc(sizeText(w.job, w.qty))}</span>` : '') + ((w.bundle || []).length > 1 ? ` <span class="chip" title="${esc('Combined order: ' + w.bundle.join(', '))}">combined</span>` : ''), { r: money(w.price) }, badge(w.status) + ' ' + missedTag(w), w.scheduled != null ? esc(fmtDay(w.scheduled)) : `<span class="muted">promised ${esc(fmtDay(w.promised))}</span>`,
         esc(w.crew.map((e) => emp(e).name.split(' ')[0]).join(', ') || '-'), v ? esc(ST.vehicles[v.type].name) : '-', w.materials_ready ? '✓' : w.po ? 'ordered' : (ST.jobs[w.job].system || ST.jobs[w.job].materials ? '<span class="t-red">no</span>' : '-'),
         `<div class="progress" style="width:70px"><i style="width:${(100 * w.hours_done / w.hours_total) || 0}%"></i></div>`,
         (w._blockers || []).length ? `<span class="blocker">${esc(w._blockers[0])}${w._blockers.length > 1 ? ` (+${w._blockers.length - 1})` : ''}</span>` : (w.status === 'completed' ? `<button class="btn sm primary" data-run="invoice ${w.id}">Invoice</button>` : '')], '#/wo/' + w.id);
@@ -339,6 +375,8 @@ route(/^\/wo\/(WO\d+)$/, (id) => {
     <div><div class="panel"><div class="panel-head"><h2>${esc(job.name)}</h2><div class="actions"><b>${money(w.price)}</b> <span class="muted small">excl. VAT</span></div></div>
       <div class="kv wide"><div>Customer</div><div><a href="#/customers/${cu.id}">${esc(cu.name)}</a> · ${esc(cu.contact)} · ${esc(cu.phone)}</div><div>Address</div><div>${esc(cu.street)}, ${esc(cu.city)} (${c._distances[cu.city]} km)</div>
       <div>Site</div><div>${esc(cu.building || '-')}${cu.floor ? ', floor ' + cu.floor : ''}${cu.centre ? ', city centre' : ''}</div>
+      ${sizeText(w.job, w.qty) ? `<div>Size</div><div>${esc(sizeText(w.job, w.qty))}</div>` : ''}
+      ${(w.bundle || []).length > 1 ? `<div>Combined order</div><div>${w.bundle.map((x) => x === id ? `<b>${x}</b>` : `<a href="#/wo/${x}">${x}</a> ${esc(c.workorders[x] ? jobName(c.workorders[x].job) : '')}`).join(' · ')}<br><span class="small muted">One quote (${esc(w.quote || '')}) for these jobs; each is planned and invoiced on its own.</span></div>` : ''}
       <div>System</div><div>${m ? `${esc(m.name)} ×${w.qty} ${m.status !== 'active' ? badge(m.status === 'eol' ? 'warning' : 'cancelled', m.status === 'eol' ? 'end of life' : 'discontinued') : ''}` : '-'}</div>
       <div>Promised start</div><div>${esc(fmtDay(w.promised, true))}</div><div>Labour</div><div>${w.hours_done.toFixed(1)} of ${w.hours_total} h · crew of ${job.crew}+ · cargo class ${job.cargo}</div>
       <div>Materials</div><div>${w.materials_ready ? '✓ on site' : w.po ? `ordered (${esc(w.po)}${c.pos[w.po] ? ', arrives ' + esc(fmtDay(c.pos[w.po].arrival)) : ''})` : (job.system || job.materials ? '<span class="t-red">not ordered</span>' : 'none needed')}</div>
@@ -370,7 +408,7 @@ route(/^\/wo\/(WO\d+)$/, (id) => {
   if ($('#woSched')) $('#woSched').onclick = () => { const lines = []; const v = $('#woVeh').value; if (v && v !== w.vehicle) lines.push(`vehicle ${id} ${v}`); lines.push(`schedule ${id} ${$('#woDate').value} ${$('#woTime').value}`); run(lines); };
   if ($('#woVeh')) $('#woVeh').onchange = (e) => { if (e.target.value) run(`vehicle ${id} ${e.target.value}`); };
   if ($('#woModelBtn')) $('#woModelBtn').onclick = () => run(`model ${id} ${$('#woModel').value}`);
-  if ($('#orderBtn')) $('#orderBtn').onclick = async () => { const v = await form('Order materials for ' + id, [{ name: 'sup', label: 'Supplier', type: 'select', options: Object.entries(ST.suppliers).filter(([, s]) => s.sells === 'products').map(([k, s]) => [k, s.name]) }], 'Order', 'The standard wholesaler, a fast but pricey one, or a cheap but slow one. Discount contracts lower the price.'); if (v) run(`order ${id} supplier=${v.sup}`); };
+  if ($('#orderBtn')) $('#orderBtn').onclick = async () => { const v = await supplierForm('Order materials for ' + id, w.model, w.qty); if (v) run(`order ${id}${supArg(v)}`); };
   if ($('#rfqBtn')) $('#rfqBtn').onclick = () => rfqDialog(id);
   if ($('#rqOther')) $('#rqOther').onclick = async () => {
     const v = await form('Offer another date to ' + cu.name, [{ name: 'd', label: 'Date', type: 'date', value: isoDay(rq.day) },
@@ -520,8 +558,8 @@ route(/^\/purchasing$/, () => {
   if (tab === 'products') {
     const cat = PREF.get('shop-cat', '');
     const list = sortBy(vals(S.world.products).filter((m) => m.status !== 'discontinued' && (!cat || m.category === cat)), (m) => m.category + m.name);
-    body = `<div class="toolbar"><select id="catSel" style="max-width:260px"><option value="">All systems</option>${Object.entries(ST.categories).map(([k, v]) => `<option value="${k}" ${k === cat ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select><span class="small muted">Supplier:</span><select id="supSel" style="max-width:240px">${supOpts('products')}</select></div>
-      <div class="panel flush">${table(['Model', 'System', 'Brand', 'Price', 'Lead time', 'Status', 'In stock', ''], list.map((m) => tr([`<b>${esc(m.name)}</b> <span class="muted small">${m.id}</span>`, esc(ST.categories[m.category].name), esc(m.brand), { r: money(m._price) }, m.lead + ' days',
+    body = `<div class="toolbar"><select id="catSel" style="max-width:260px"><option value="">All systems</option>${Object.entries(ST.categories).map(([k, v]) => `<option value="${k}" ${k === cat ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select><span class="small muted">Every supplier has its own stock: Buy shows who has it on the shelf and how fast they deliver.</span></div>
+      <div class="panel flush">${table(['Model', 'System', 'Brand', 'Price', 'Factory lead', 'Status', 'In stock', ''], list.map((m) => tr([`<b>${esc(m.name)}</b> <span class="muted small">${m.id}</span>`, esc(ST.categories[m.category].name), esc(m.brand), { r: money(m._price) }, m.lead + ' days',
         m.status === 'eol' ? badge('warning', 'end of life ' + fmtDay(m.discontinue_day)) : badge('active'), c.inventory[m.id] || 0, `<button class="btn sm" data-buy="product ${m.id}">Buy</button>`])))}</div>`;
   } else if (tab === 'tools') {
     body = `<div class="toolbar"><span class="small muted">Supplier:</span><select id="supSel" style="max-width:240px">${supOpts('tools')}</select></div><div class="panel flush">${table(['Tool', 'Price', 'Delivery', 'Rent / day', 'You have', ''], Object.entries(ST.tools).map(([k, t]) => tr([`<b>${esc(t.name)}</b>`, { r: money(t.price) }, t.days + ' days', { r: money(t.rent) }, { r: c.tools[k] || 0 }, `<button class="btn sm" data-buy="tool ${k}">Buy</button> <button class="btn sm" data-rentt="${k}">Rent</button>`])))}</div>${rentalsPanel(c)}`;
@@ -543,6 +581,12 @@ route(/^\/purchasing$/, () => {
   $$('[data-buy]', pc).forEach((b) => { b.onclick = async () => {
     const sup = $('#supSel') ? ' supplier=' + $('#supSel').value : '';
     if (b.dataset.qty) { run(`buy ${b.dataset.buy} 1`); return; }
+    if (b.dataset.buy.startsWith('product ')) {
+      const mid = b.dataset.buy.split(' ')[1]; const m = S.world.products[mid];
+      const v = await supplierForm('Buy ' + (m ? m.name : mid), mid, 1, [{ name: 'qty', label: 'Quantity', type: 'number', value: 1, min: 1 }], 'Order');
+      if (v) run(`buy ${b.dataset.buy} ${v.qty}${supArg(v)}`);
+      return;
+    }
     const v = await form('Buy', [{ name: 'qty', label: 'Quantity', type: 'number', value: 1, min: 1 }], 'Order');
     if (v) run(`buy ${b.dataset.buy} ${v.qty}${sup}`);
   }; });
@@ -578,16 +622,16 @@ route(/^\/stock$/, () => {
   $('#autoRe').onchange = (e) => run(`stock auto ${e.target.checked ? 'on' : 'off'}`);
   $$('[data-ord]', pc).forEach((b) => { b.onclick = async () => {
     const r = rows.find((x) => x.id === b.dataset.ord);
-    const v = await form('Order ' + r.name, [{ name: 'qty', label: 'Quantity', type: 'number', value: b.dataset.q, min: 1 }, { name: 'sup', label: 'Supplier', type: 'select', options: supOpts }], 'Order', `Delivery in about ${r.lead} working days.`);
-    if (v) run(`stock order ${r.id} ${v.qty} supplier=${v.sup}`);
+    const v = await supplierForm('Order ' + r.name, r.id, b.dataset.q, [{ name: 'qty', label: 'Quantity', type: 'number', value: b.dataset.q, min: 1 }]);
+    if (v) run(`stock order ${r.id} ${v.qty}${supArg(v)}`);
   }; });
   $$('[data-tool]', pc).forEach((b) => { b.onclick = async () => { const v = await form('Order ' + ST.tools[b.dataset.tool].name, [{ name: 'qty', label: 'Quantity', type: 'number', value: 1, min: 1 }], 'Order'); if (v) run(`buy tool ${b.dataset.tool} ${v.qty}`); }; });
-  if ($('#orderShort')) $('#orderShort').onclick = async () => { const v = await form('Order everything below minimum', [{ name: 'sup', label: 'Supplier', type: 'select', options: supOpts }], 'Order', short.map((r) => `${esc(r.name)} x${r.short}`).join('<br>')); if (v) run(`stock order supplier=${v.sup}`); };
+  if ($('#orderShort')) $('#orderShort').onclick = async () => { const v = await form('Order everything below minimum', [{ name: 'sup', label: 'Supplier', type: 'select', options: [['', 'Automatic: standard wholesaler, or the fastest'], ...supOpts] }], 'Order', short.map((r) => `${esc(r.name)} x${r.short}`).join('<br>')); if (v) run(`stock order${supArg(v)}`); };
   $('#addStock').onclick = async () => {
     const list = sortBy(vals(S.world.products).filter((m) => m.status !== 'discontinued'), (m) => m.category + m.name);
     const v = await form('Keep a product in stock', [{ name: 'id', label: 'Product', type: 'select', wide: true, options: list.map((m) => [m.id, `${catName(m.category)} - ${m.name} (${money(m._price)})`]) },
-      { name: 'min', label: 'Minimum in stock', type: 'number', value: 2, min: 0 }, { name: 'sup', label: 'Supplier', type: 'select', options: supOpts }], 'Save & order');
-    if (v) run([`stock min ${v.id} ${v.min}`, `stock order ${v.id} supplier=${v.sup}`]);
+      { name: 'min', label: 'Minimum in stock', type: 'number', value: 2, min: 0 }, { name: 'sup', label: 'Supplier', type: 'select', options: [['', 'Automatic: standard wholesaler, or the fastest'], ...supOpts] }], 'Save & order', 'Check who has it on the shelf with the Order button afterwards, or type: supply &lt;product&gt;.');
+    if (v) run([`stock min ${v.id} ${v.min}`, `stock order ${v.id}${supArg(v)}`]);
   };
 });
 
@@ -660,7 +704,7 @@ route(/^\/contracts$/, () => {
       badge(m.status, m.status === 'countered' ? 'counter ' + money(m.counter) : m.status === 'terminating' ? 'ends ' + fmtDay(m.end) : null) + (m.hold ? ` <span class="badge missed" title="${esc('No maintenance until ' + m.hold.invoices.join(', ') + ' is paid')}">on hold: unpaid</span>` : (m._debts || []).length && ['active', 'terminating'].includes(m.status) ? ` <span class="badge warning" title="${esc('Overdue: ' + m._debts.join(', '))}">owes you</span>` : ''),
       (m.hold ? `<button class="btn sm" data-run="contract resume ${m.id}">Resume visits</button> ` : (m._debts || []).length && ['active', 'terminating'].includes(m.status) ? `<button class="btn sm danger" data-run="contract refuse ${m.id}" data-confirm="${esc(`Refuse maintenance under ${m.id} until ${cust(m.customer).name} pays ${m._debts.join(', ')}? A planned visit is cancelled; visits resume by themselves once they pay.`)}">Refuse maintenance</button> ` : '') + (m.status === 'countered' ? `<button class="btn sm ok" data-run="contract accept ${m.id}">Accept</button> <button class="btn sm" data-run="contract withdraw ${m.id}">Withdraw</button>` : m.status === 'active' ? `<button class="btn sm danger" data-run="contract end ${m.id}" data-confirm="End contract ${m.id}? It stops after one month notice.">End</button>` : m.status === 'offered' ? `<button class="btn sm" data-run="contract withdraw ${m.id}">Withdraw</button>` : '')])), { empty: 'No maintenance contracts. Happy customers are the best candidates.' })}</div>
     <div class="panel"><h2>Suppliers</h2><p class="small muted">Ask for a discount contract: a lower price in exchange for a minimum monthly purchase.</p>${table(['Supplier', 'Sells', 'Contract', ''], Object.entries(ST.suppliers).map(([k, s]) => { const sc = vals(c.supplier_contracts).filter((x) => x.supplier === k).pop();
-      return tr([`<b>${esc(s.name)}</b>`, esc(s.sells), sc ? badge(sc.status, sc.status === 'active' ? `${sc.discount}% off, min ${money(sc.min_spend)}/mo` : sc.status === 'countered' ? `counter ${sc.counter}%` : null) : '-',
+      return tr([`<b>${esc(s.name)}</b>${s.fields ? `<br><span class="small muted">specialist: ${esc(s.fields.map((f) => ST.fields[f].name).join(', '))}</span>` : ''}`, esc(s.sells) + (s.stock_days ? `<br><span class="small muted">${s.stock_days} day${s.stock_days > 1 ? 's' : ''} from stock, ${s.lead < 1 ? 'fast' : s.lead > 1 ? 'slow' : 'normal'} from the factory</span>` : ''), sc ? badge(sc.status, sc.status === 'active' ? `${sc.discount}% off, min ${money(sc.min_spend)}/mo` : sc.status === 'countered' ? `counter ${sc.counter}%` : null) : '-',
         sc && sc.status === 'countered' ? `<button class="btn sm ok" data-run="supplier accept ${sc.id}">Accept</button>` : sc && sc.status === 'active' ? `<button class="btn sm danger" data-run="supplier end ${sc.id}" data-confirm="End the contract with ${esc(s.name)}?">End</button>` : `<button class="btn sm" data-sup="${k}">Ask for discount</button>`]); }))}</div>`;
   $('#newMc').onclick = () => maintenanceDialog(Object.keys(c.customers)[0]);
   $$('[data-sup]', pc).forEach((b) => { b.onclick = async () => { const v = await form('Discount contract', [{ name: 'd', label: 'Discount (%)', type: 'number', value: 5, step: '0.5' }], 'Ask'); if (v) run(`supplier contract ${b.dataset.sup} ${v.d}`); }; });

@@ -135,7 +135,8 @@ def _show(g, comp, cl):
     out.append("Labour rate %s/h   Markup on products/materials %.0f%%   Discount %.0f%%%s" % (
         money(cl["labour_rate"]), cl["markup"], cl["discount"],
         c("   FIXED PRICE %s" % money(cl["fixed_price"]), "b") if cl["fixed_price"] else ""))
-    fair = world.fair_price(g, req["job"], cl["model"], cl["qty"])
+    from . import company as co
+    fair = co.request_fair(g, req, calc.item_models(g, comp, cl))
     out.append("Total cost %s   Quote price %s   Margin %s   (typical market price %s)" % (
         money(cost), c(money(price), "b"), c("%.0f%%" % margin, "green" if margin >= 15 else "yellow" if margin >= 5 else "red"), money(fair)))
     if cl["status"] == "draft":

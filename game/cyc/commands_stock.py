@@ -65,7 +65,11 @@ def reorder(g, comp, sup=None, only=None):
             break
         qty = min(50, r["short"])
         m = g.s["world"]["products"][r["id"]]
-        po = _make_po(g, comp, "product", m["id"], qty, world.product_price(g, m) * qty, m["lead"], m["name"], bill=True, sup=sup)
+        try:
+            po = _make_po(g, comp, "product", m["id"], qty, world.product_price(g, m) * qty, m["lead"], m["name"], bill=True, sup=sup)
+        except GameError as ex:
+            out.append(str(ex))
+            continue
         out.append("Ordered %s x%d for stock (%s, %s), expected %s." % (m["name"], qty, po["id"], money(po["cost"]), fmt_day(po["promised"])))
     return out
 
@@ -163,3 +167,35 @@ def cmd_pair(g, pid, comp, args, rest):
             added.append(w["id"])
     return "%s now works with %s. Apprentices learn twice as fast next to their own technician.%s" % (
         a["name"], t["name"], " Added to the crew of %s." % ", ".join(added) if added else "")
+
+
+# ======================================================================= supplier stock
+@cmd("Purchasing", "supply <M|WO> [qty]", aliases=("availability",))
+def cmd_supply(g, pid, comp, args, rest):
+    """Which suppliers have a product in stock, at what price and how fast they deliver."""
+    from . import supply, contracts
+    need(args, "Usage: supply <product|work order> [qty]")
+    key = args[0].upper()
+    as_json = args[-1].lower() == "json"            # for the game window
+    if as_json:
+        args = args[:-1]
+    qty = int(args[1]) if len(args) > 1 and args[1].isdigit() else 1
+    if key in comp["workorders"]:
+        w = comp["workorders"][key]
+        need(w["model"], "%s needs no system, only materials" % w["id"])
+        key, qty = w["model"], (int(args[1]) if len(args) > 1 else w["qty"])
+    m = find(g.s["world"]["products"], key, "product")
+    rows = []
+    for o in sorted(supply.options(g, m, qty), key=lambda o: (o["days"] is None, o["days"] or 0)):
+        price = contracts.price(g, comp, o["supplier"], world.product_price(g, m)) * qty
+        rows.append([o["supplier"], o["name"], "-" if o["stock"] is None else o["stock"],
+                     money(price) if o["days"] is not None else "-",
+                     ("%d working days" % o["days"]) if o["days"] is not None else c("cannot deliver", "dim"), o["how"]])
+    best = supply.best(g, m, qty)
+    if as_json:
+        import json
+        return json.dumps({"model": m["id"], "name": m["name"], "qty": qty, "best": best, "options": [
+            dict(o, total=round(contracts.price(g, comp, o["supplier"], world.product_price(g, m)) * qty, 2)) for o in supply.options(g, m, qty)]})
+    return "\n".join([header("Suppliers for %s x%d [%s]" % (m["name"], qty, m["id"])),
+                      table(["Id", "Supplier", "In stock", "Price excl. VAT", "Delivery", "Note"], rows),
+                      "Without supplier= the order goes to: %s" % (data.SUPPLIERS[best]["name"] if best else "nobody (not available)")])

@@ -5,7 +5,7 @@ import random
 from . import data
 from .util import add_workdays, fmt_day, money, business_name, person_name, c
 
-CAT_CODES = {k: "".join(p[0] for p in k.split("_")).upper() if "_" in k else k[:2].upper()
+CAT_CODES = {k: data.CAT_CODE.get(k) or ("".join(p[0] for p in k.split("_")).upper() if "_" in k else k[:2].upper())
              for k in data.CATEGORIES}
 
 
@@ -18,8 +18,11 @@ def init_world(g):
     w.setdefault("tenders", {})
     w.setdefault("news", [])
     w.setdefault("offers", {})
-    if not w["products"]:
+    have = set(m["category"] for m in w["products"].values())
+    if True:                       # new categories also reach older saves
         for cat, info in data.CATEGORIES.items():
+            if cat in have:
+                continue
             for brand in info["brands"]:
                 gen = random.randint(2, 4)
                 old = _new_model(g, cat, brand, gen - 1, -random.randint(200, 500))
@@ -137,7 +140,7 @@ def fair_price(g, job_id, model_id=None, qty=None):
         m = g.s["world"]["products"].get(model_id) if model_id else newest_model(g, job["system"])
         if m:
             prod = product_price(g, m) * qty
-    return job["hours"] * data.HOURLY_MARKET_RATE + prod * 1.25 + job["materials"] * 1.2
+    return data.job_hours(job_id, qty) * data.HOURLY_MARKET_RATE + prod * 1.25 + data.job_materials(job_id, qty) * 1.2
 
 
 def distance(a, b):
@@ -202,9 +205,10 @@ def world_day(g, day):
         g.news(c("FOR SALE", "magenta") + " %s (%s, %d staff) is for sale, asking %s." % (
             b["name"], ", ".join(data.FIELDS[f]["name"] for f in b["fields"]), len(b["employees"]), money(b["asking"])))
 
-    from . import bank, b2b
+    from . import bank, b2b, supply
     bank.world_day(g, day)
     b2b.world_day(g, day)
+    supply.daily(g, day)
     # public tenders
     open_t = [t for t in w["tenders"].values() if t["status"] == "open"]
     if len(open_t) < 3 and day > 5 and random.random() < 0.04:

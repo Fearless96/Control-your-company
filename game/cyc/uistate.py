@@ -23,7 +23,8 @@ def static_data():
         "fields": data.FIELDS, "root_fields": data.ROOT_FIELDS, "jobs": data.JOBS, "tools": _tools(),
         "vehicles": data.VEHICLES, "categories": data.CATEGORIES, "courses": data.COURSES,
         "regulations": {k: {"name": v["name"], "on": v["on"]} for k, v in data.REGULATIONS.items()},
-        "suppliers": {k: {"name": v["name"], "sells": v["sells"]} for k, v in data.SUPPLIERS.items()},
+        "suppliers": {k: {"name": v["name"], "sells": v["sells"], "fields": v.get("fields"), "lead": v["lead"],
+                          "stock_days": data.SUPPLY.get(k, {}).get("stock_days")} for k, v in data.SUPPLIERS.items()},
         "cities": data.CITIES, "city_size": data.CITY_SIZE, "lez": data.LEZ_CITIES, "default_city": data.DEFAULT_CITY,
         "layouts": {city: geography.layout(city) for city in data.CITIES},
         "loan_terms": bank.TERMS, "wages": data.WAGES,
@@ -59,7 +60,7 @@ def _company(g, pid, comp):
         r = dict(r)
         if r["status"] in ("open", "quoted"):
             try:
-                r["_fair"] = round(world.fair_price(g, r["job"], r["model"], r["qty"]))
+                r["_fair"] = round(co.request_fair(g, r))
             except Exception:
                 r["_fair"] = None
             r["_banned"] = world.job_banned(g, r["job"])

@@ -236,7 +236,7 @@ def create_workorder(g, comp, customer, job, model, qty, price, promised, quote=
     wid = g.new_id("WO")
     wo = {"id": wid, "customer": customer, "job": job, "model": model, "qty": qty, "price": price,
           "quote": quote, "promised": promised, "scheduled": None, "crew": [], "vehicle": None,
-          "status": "planning", "hours_total": data.JOBS[job]["hours"], "hours_done": 0.0,
+          "status": "planning", "hours_total": data.job_hours(job, qty), "hours_done": 0.0,
           "po": None, "materials_ready": False, "briefed": False, "informed": False,
           "delay_days": 0, "started": None, "completed": None, "invoice": None, "satisfaction": None,
           "created": g.s["day"], "notes": []}
@@ -304,28 +304,136 @@ def refresh_candidates(g, comp):
 
 
 # ================================================================== requests
-def new_request(g, comp, customer_id, job_id, source="incoming", model_id=None):
+WISHES = [  # (key, chance, note in the request)
+    ("urgent", 0.10, "It is urgent: we would like this done as soon as possible."),
+    ("price", 0.12, "We are comparing several offers; the price matters most to us."),
+    ("premium", 0.08, "We want good quality: please quote a top-of-the-range system."),
+    ("flexible", 0.10, "We are flexible about the date."),
+    ("evening", 0.05, "Please call before you come; we are not always at home."),
+]
+
+
+def random_qty(job_id):
+    job = data.JOBS[job_id]
+    lo, hi = job.get("qty_range", (job.get("qty", 1), job.get("qty", 1)))
+    if hi <= lo:
+        return lo
+    # most jobs are near the usual size, a few are much bigger
+    return min(hi, max(lo, int(round(random.triangular(lo, hi, job.get("qty", lo))))))
+
+
+def _pick_model(g, job, premium=False):
+    if not job["system"]:
+        return None
+    models = world.orderable_models(g, job["system"])
+    if not models:
+        return None
+    if premium:
+        act = [m for m in models if m["status"] == "active"] or models
+        return max(act, key=lambda m: (m["cost"], m["gen"]))["id"]
+    if random.random() < 0.75:
+        weights = [3 if m["status"] == "active" else 1 for m in models]
+        return random.choices(models, weights)[0]["id"]
+    return None
+
+
+def item_text(g, it):
+    job = data.JOBS[it["job"]]
+    m = g.s["world"]["products"].get(it["model"]) if it.get("model") else None
+    unit = job.get("unit")
+    size = ""
+    if job.get("qty_range") or it["qty"] > 1:
+        size = " (%d %s%s)" % (it["qty"], unit or "unit", "s" if it["qty"] != 1 and not (unit or "unit").endswith("s") else "")
+    return "%s%s%s" % (job["name"], size, (" with %s" % m["name"]) if m else "")
+
+
+def request_items(req):
+    """The main job plus the extra items of a combined order: [{job, model, qty}]."""
+    return [{"job": req["job"], "model": req.get("model"), "qty": req["qty"]}] + [dict(x) for x in (req.get("extras") or [])]
+
+
+def request_fair(g, req, models=None):
+    """Typical market price for everything in the request (a little less for a combined order)."""
+    items = request_items(req)
+    total = 0
+    for i, it in enumerate(items):
+        mid = models[i] if models and i < len(models) and models[i] else it["model"]
+        total += world.fair_price(g, it["job"], mid, it["qty"])
+    return total * (0.97 if len(items) > 1 else 1.0)
+
+
+def _pick_extras(g, comp, cust, main):
+    """Other jobs the customer wants in the same quote."""
+    fields, banned = comp["fields"], world.reg_effect(g, "ban")
+    ok = lambda j: (j in data.JOBS and data.JOBS[j]["field"] in fields and j not in banned and not data.JOBS[j].get("maint")
+                    and not (cust.get("building") == "apartment" and data.JOBS[j].get("roof"))
+                    and (data.JOBS[j]["w_cons"] if cust["type"] == "consumer" else data.JOBS[j]["w_biz"]) > 0)
+    pairs = [b for a, b in data.COMBOS if a == main and ok(b)] + [a for a, b in data.COMBOS if b == main and ok(a)]
+    out = []
+    n = 1 if random.random() < 0.7 else 2
+    for _ in range(n):
+        cand = [j for j in pairs if j not in out and j != main]
+        if cand and random.random() < 0.75:
+            out.append(random.choice(cand))
+        else:
+            j = _pick_job(comp, cust["type"], g, fields, cust)
+            if j and j != main and j not in out:
+                out.append(j)
+    return out
+
+
+def new_request(g, comp, customer_id, job_id, source="incoming", model_id=None, qty=None, extras=None, combine=False, wish=None):
     job = data.JOBS[job_id]
     cust = comp["customers"][customer_id]
+    if wish is None and source in ("incoming", "promo mail", "phone call", "prospecting", "referral"):
+        r = random.random()
+        for key, chance, _ in WISHES:
+            if r < chance:
+                wish = key
+                break
+            r -= chance
     if job["system"] and not model_id:
-        models = world.orderable_models(g, job["system"])
-        if models and random.random() < 0.75:
-            weights = [3 if m["status"] == "active" else 1 for m in models]
-            model_id = random.choices(models, weights)[0]["id"]
-    qty = job.get("qty", 1)
+        model_id = _pick_model(g, job, premium=wish == "premium")
+    qty = qty or random_qty(job_id)
+    if extras is None:
+        extras = []
+        if combine and random.random() < 0.25:
+            for j in _pick_extras(g, comp, cust, job_id):
+                extras.append({"job": j, "model": _pick_model(g, data.JOBS[j], premium=wish == "premium"), "qty": random_qty(j)})
     rid = g.new_id("R")
+    hours = data.job_hours(job_id, qty) + sum(data.job_hours(x["job"], x["qty"]) for x in extras)
     req = {"id": rid, "customer": customer_id, "job": job_id, "model": model_id, "qty": qty,
-           "desired": add_workdays(g.s["day"], random.randint(8, 30) + job["hours"] // 8),
+           "desired": add_workdays(g.s["day"], random.randint(8, 30) + hours // 8),
            "budget": random.uniform(0.85, 1.32), "created": g.s["day"],
            "expires": add_workdays(g.s["day"], random.randint(6, 12)), "status": "open", "source": source}
+    if extras:
+        req["extras"] = [dict(x) for x in extras]
+        req["expires"] = add_workdays(req["expires"], 2)          # bigger request, a bit more time to quote
+    if wish:
+        req["wish"] = wish
+        req["note"] = next(t for k, _, t in WISHES if k == wish)
+        if wish == "urgent":
+            req["desired"] = add_workdays(g.s["day"], random.randint(3, 6))
+            req["budget"] *= 1.10
+        elif wish == "price":
+            req["budget"] *= 0.90
+        elif wish == "premium":
+            req["budget"] *= 1.12
+        elif wish == "flexible":
+            req["desired"] = add_workdays(req["desired"], 10)
     comp["requests"][rid] = req
-    m = g.s["world"]["products"].get(model_id) if model_id else None
-    body = "Hello,\n\nWe would like a quote for: %s%s.\nLocation: %s, %s\nPreferred start: around %s.\n" % (
-        job["name"], (" with a %s" % m["name"]) if m else "", cust["street"], cust["city"], fmt_day(req["desired"]))
-    if job.get("qty", 1) > 1:
-        body += "Scope: %d units.\n" % qty
+    items = request_items(req)
+    if len(items) > 1:
+        what = "the following, together in one quote:\n" + "\n".join("  - " + item_text(g, it) for it in items) + "\n"
+    else:
+        what = item_text(g, items[0]) + ".\n"
+    body = "Hello,\n\nWe would like a quote for %sLocation: %s, %s\nPreferred start: around %s.\n" % (
+        what, cust["street"], cust["city"], fmt_day(req["desired"]))
+    if req.get("note"):
+        body += req["note"] + "\n"
     body += "\nKind regards,\n%s\n%s | %s" % (cust["contact"], cust["email"], cust["phone"])
-    mail(g, comp, "%s <%s>" % (cust["name"], cust["email"]), "Quote request %s: %s" % (rid, job["name"]), body, ref=rid)
+    title = job["name"] + (" + %d more" % (len(items) - 1) if len(items) > 1 else "")
+    mail(g, comp, "%s <%s>" % (cust["name"], cust["email"]), "Quote request %s: %s" % (rid, title), body, ref=rid)
     return req
 
 
@@ -366,8 +474,8 @@ def generate_requests(g, comp, day):
                 cust = b2b.contractor_customer(g, comp)
         jid = _pick_job(comp, cust["type"], g, comp["fields"], cust)
         if jid:
-            req = new_request(g, comp, cust["id"], jid,
-                              source="subcontract request" if "Contractor" in cust.get("notes", "") else "incoming")
+            contractor = "Contractor" in cust.get("notes", "")
+            req = new_request(g, comp, cust["id"], jid, source="subcontract request" if contractor else "incoming", combine=not contractor)
             b2b.maybe_competitive(g, comp, req)
     # requests for branches this company cannot do yet: refer to sister companies
     if random.random() < 0.08:
@@ -389,7 +497,7 @@ def generate_requests(g, comp, day):
 # ================================================================== quotes
 def customer_budget(g, comp, req):
     job = data.JOBS[req["job"]]
-    fair = world.fair_price(g, req["job"], req["model"], req["qty"])
+    fair = request_fair(g, req)
     tol = world.reg_effect(g, "tolerance").get(job["field"], 1.0)
     return fair * req["budget"] * (0.88 + comp["reputation"] / 400.0) * tol
 
@@ -417,12 +525,27 @@ def accept_quote(g, comp, q, price=None, note="accepted"):
         q["price"] = price
     q["status"] = "accepted"
     req["status"] = "won"
+    from . import supply
+    items = request_items(req)
+    models = [q["model"]] + list(q.get("models") or [it["model"] for it in items[1:]])
     lead = 2
-    m = g.s["world"]["products"].get(q["model"]) if q["model"] else None
-    if m:
-        lead = m["lead"]
+    for it, mid in zip(items, models):
+        m = g.s["world"]["products"].get(mid) if mid else None
+        if m:
+            lead = max(lead, supply.best_days(g, m, it["qty"]))
     promised = max(q["start"], add_workdays(g.s["day"], lead + 2))
-    wo = create_workorder(g, comp, cust["id"], req["job"], q["model"], req["qty"], q["price"], promised, q["id"])
+    # the price is shared out over the jobs by their market value
+    fairs = [world.fair_price(g, it["job"], mid, it["qty"]) for it, mid in zip(items, models)]
+    shares = [round(q["price"] * f / sum(fairs), 2) for f in fairs] if len(items) > 1 else [q["price"]]
+    if len(items) > 1:
+        shares[0] = round(q["price"] - sum(shares[1:]), 2)
+    wo = create_workorder(g, comp, cust["id"], req["job"], q["model"], req["qty"], shares[0], promised, q["id"])
+    if len(items) > 1:
+        wos = [wo] + [create_workorder(g, comp, cust["id"], it["job"], mid, it["qty"], sh, promised, q["id"])
+                      for it, mid, sh in zip(items[1:], models[1:], shares[1:])]
+        for w in wos:
+            w["bundle"] = [x["id"] for x in wos]
+        q["wos"] = [x["id"] for x in wos]
     if req.get("rfq"):
         wo["rfq_from"] = req["rfq"]
     calc = comp.get("calcs", {}).get(q.get("calc"))
@@ -459,7 +582,7 @@ def evaluate_quote(g, comp, q, day):
         mail(g, comp, who, "Re: quote %s - accepted" % q["id"],
              "Great, we accept your quote of %s. We look forward to the installation, planned around %s.\n"
              "Please let us know the exact date.\n\n%s" % (money(price), fmt_day(q["start"]), cust["contact"]), ref=wo["id"])
-        return "accepted -> work order %s" % wo["id"]
+        return "accepted -> work order %s" % ", ".join(wo.get("bundle") or [wo["id"]])
     if ratio <= 1.22 and q["rounds"] < 3:
         counter = round(min(price * 0.97, budget * random.uniform(0.9, 1.0)), -1)
         q["status"] = "countered"

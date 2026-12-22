@@ -908,8 +908,10 @@ class CustomerContact(unittest.TestCase):
         self.assertIsNone(mc["visit_wo"], "no visits while the bill is open")
         self.assertEqual(mc["missed"], 0)
         self.assertEqual(mc["status"], "active")
-        inv["pay_day"] = g.s["day"]       # they pay
-        inv["ignores"] = 0
+        for i in comp["invoices"].values():          # they pay everything they owe
+            if i["customer"] == cu["id"] and i["status"] == "sent":
+                i["pay_day"] = g.s["day"]
+                i["ignores"] = 0
         run(g, pid, "end")
         run(g, pid, "end")
         self.assertNotIn("hold", mc)
@@ -925,6 +927,113 @@ class CustomerContact(unittest.TestCase):
         self.assertIn(one["name"][:24], run(g, pid, "customers %s" % ids[0].lower()))
         self.assertIn("No customer matches", run(g, pid, "customers CU99999"))
         self.assertIn(one["name"][:24], run(g, pid, "customers %s" % one["city"]))
+
+
+class CatalogueSuppliersAndCombinedOrders(unittest.TestCase):
+    def _game(self, seed=31, field="electrical"):
+        random.seed(seed)
+        g = Game(mode="single")
+        pid = g.add_player("P")
+        g.connected = {pid}
+        g.create_company_for(pid, "Combo BV", field, "Brightwater")
+        return g, pid, g.active(pid)
+
+    def test_every_field_has_many_jobs_and_products(self):
+        from collections import Counter
+        n = Counter(j["field"] for j in data.JOBS.values() if not j.get("maint"))
+        for f in data.FIELDS:
+            self.assertGreaterEqual(n[f], 7, f)
+        g, pid, comp = self._game()
+        cats = set(m["category"] for m in g.s["world"]["products"].values())
+        self.assertEqual(cats, set(data.CATEGORIES))
+        # an older save without the new products gets them on load
+        w = g.s["world"]
+        w["products"] = {k: m for k, m in w["products"].items() if m["category"] != "smart_lock"}
+        g2 = Game(state=g.s)
+        self.assertIn("smart_lock", set(m["category"] for m in g2.s["world"]["products"].values()))
+
+    def test_job_size_varies_and_scales_labour(self):
+        self.assertEqual(data.job_hours("smart_lighting", 10), data.JOBS["smart_lighting"]["hours"])
+        self.assertGreater(data.job_hours("smart_lighting", 30), data.job_hours("smart_lighting", 10))
+        self.assertGreater(data.job_materials("hvac_radiators", 8), data.job_materials("hvac_radiators", 3))
+        from cyc import company as co
+        sizes = set(co.random_qty("elec_led_retrofit") for _ in range(200))
+        self.assertGreater(len(sizes), 5)
+        lo, hi = data.JOBS["elec_led_retrofit"]["qty_range"]
+        self.assertTrue(all(lo <= q <= hi for q in sizes))
+
+    def test_suppliers_have_their_own_stock_and_lead_times(self):
+        from cyc import supply
+        g, pid, comp = self._game()
+        m = next(x for x in g.s["world"]["products"].values() if x["category"] == "ev_charger" and x["status"] == "active")
+        opts = {o["supplier"]: o for o in supply.options(g, m, 1)}
+        self.assertEqual(opts["aquatherm"]["days"], None, "a plumbing specialist does not sell EV chargers")
+        e = supply.entry(g, "voltline", m)
+        e.update(carry=True, stock=5, refill=None)
+        self.assertEqual(supply.quote(g, "voltline", m, 2)[0], data.SUPPLY["voltline"]["stock_days"])
+        e["stock"] = 0
+        days, how = supply.quote(g, "voltline", m, 2)
+        self.assertGreater(days, data.SUPPLY["voltline"]["stock_days"])
+        self.assertIn("out of stock", how)
+        supply.take(g, "voltline", m, 0)
+        self.assertIsNotNone(e["refill"], "an empty shelf gets refilled")
+        # refilled after a while
+        e["refill"] = g.s["day"]
+        supply.daily(g, g.s["day"])
+        self.assertEqual(e["stock"], e["target"])
+        # an order takes from that stock and arrives quickly
+        e["stock"] = e["target"] = 5
+        out = run(g, pid, "buy product %s 2 supplier=voltline" % m["id"])
+        self.assertIn("VoltLine", out)
+        self.assertEqual(e["stock"], 3)
+        po = list(comp["pos"].values())[-1]
+        self.assertLessEqual(po["promised"] - g.s["day"], 3)
+        # a supplier that does not carry it refuses and names the alternatives
+        out = run(g, pid, "buy product %s 1 supplier=aquatherm" % m["id"])
+        self.assertIn("cannot deliver", out)
+        self.assertIn("supplier=", out)
+        self.assertIn("Suppliers", run(g, pid, "supply %s" % m["id"]))
+
+    def test_combined_order_one_quote_several_work_orders(self):
+        from cyc import company as co
+        g, pid, comp = self._game(field="electrical")
+        cu = next(k for k, v in comp["customers"].items() if not v.get("company"))
+        req = co.new_request(g, comp, cu, "elec_rewire", qty=2, extras=[{"job": "elec_smoke", "model": None, "qty": 8},
+                                                                        {"job": "elec_fusebox", "model": None, "qty": 1}])
+        self.assertEqual(len(co.request_items(req)), 3)
+        mail = comp["inbox"][-1]
+        self.assertIn("together in one quote", mail["body"])
+        self.assertIn("+2", run(g, pid, "requests"))
+        est = run(g, pid, "estimate %s" % req["id"])
+        self.assertIn("COMBINED ORDER", est)
+        self.assertIn("Linked smoke detectors", est)
+        fair = co.request_fair(g, req)
+        self.assertGreater(fair, world.fair_price(g, "elec_rewire", None, 2))
+        out = run(g, pid, "quote %s %d" % (req["id"], round(fair * 0.8)))
+        self.assertIn("Quote", out)
+        q = next(x for x in comp["quotes"].values() if x["request"] == req["id"])
+        self.assertEqual(len(q["models"]), 2)
+        cl = comp["calcs"][q["calc"]]
+        self.assertTrue(any("Linked smoke detectors" in l["desc"] for l in cl["lines"]))
+        self.assertTrue(any(l["kind"] == "product" and l["qty"] == 8 for l in cl["lines"]))
+        wo = co.accept_quote(g, comp, q)
+        wos = [comp["workorders"][w] for w in wo["bundle"]]
+        self.assertEqual([w["job"] for w in wos], ["elec_rewire", "elec_smoke", "elec_fusebox"])
+        self.assertAlmostEqual(sum(w["price"] for w in wos), q["price"], places=2)
+        self.assertEqual(wos[1]["qty"], 8)
+        self.assertEqual(wos[0]["hours_total"], data.job_hours("elec_rewire", 2))
+        self.assertTrue(all(w["model"] for w in wos[1:]))
+
+    def test_requests_are_diverse(self):
+        g, pid, comp = self._game(seed=4, field="electrical")
+        comp["fields"] = list(data.FIELDS)
+        for _ in range(120):
+            run(g, pid, "end")
+        reqs = list(comp["requests"].values())
+        self.assertGreater(len(set(r["job"] for r in reqs)), 15)
+        self.assertTrue(any(r.get("extras") for r in reqs), "some requests combine several jobs")
+        self.assertTrue(any(r.get("wish") for r in reqs), "some customers have wishes")
+        self.assertGreater(len(set((r["job"], r["qty"]) for r in reqs)), len(set(r["job"] for r in reqs)))
 
 
 class GameWindow(unittest.TestCase):

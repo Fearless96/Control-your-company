@@ -115,11 +115,16 @@ def cmd_suppliers(g, pid, comp, args, rest):
     rows = []
     for k, s in data.SUPPLIERS.items():
         sc = contracts.active_supplier_contract(comp, k)
-        rows.append([k, s["name"], s["sells"], "%+d%%" % round((s["price"] - 1) * 100), "x%.2f" % s["lead"],
+        sp = data.SUPPLY.get(k)
+        sells = s["sells"] + ((" (" + ", ".join(data.FIELDS[f]["name"] for f in s["fields"]) + ")") if s.get("fields") else "")
+        speed = ("%dd from stock, factory x%.2f" % (sp["stock_days"], s["lead"])) if sp else "x%.2f" % s["lead"]
+        rows.append([k, s["name"], sells, "%+d%%" % round((s["price"] - 1) * 100), speed,
                      "%d%%" % round(s["late"] * 100), "%d%%" % s["max_disc"], money(contracts.spend(comp, k, 90, g.s["day"])),
                      ("%.1f%% (%s)" % (sc["discount"], sc["id"])) if sc else "-"])
     return table(["Id", "Supplier", "Sells", "Price", "Lead time", "Late", "Best deal", "Bought 90d", "Your contract"], rows) + \
+        "\nEvery supplier keeps its own stock: see who has a product on the shelf with 'supply <M>'." + \
         "\nOrder from a specific supplier: order <WO> supplier=quickparts | buy product <M> 2 supplier=budgetbulk" + \
+        "\nWithout supplier= the standard wholesaler is used, or the fastest one when it is much slower." + \
         "\nNegotiate a discount: supplier contract <id> <discount %>"
 
 

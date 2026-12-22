@@ -14,45 +14,89 @@ LABOUR_RATE = 65       # default selling rate per labour hour
 TRAVEL_COST = 0.35     # per km
 
 
-def new_calc(g, comp, req, model_id=None):
-    job = data.JOBS[req["job"]]
-    cust = comp["customers"][req["customer"]]
-    day = g.s["day"]
-    model = g.s["world"]["products"].get(model_id or req.get("model"))
-    if job["system"] and (not model or model["status"] == "discontinued"):
+def _fit_model(g, job, mid):
+    """A product to quote for this job: the wished one, its successor if discontinued, or the newest."""
+    if not job["system"]:
+        return None
+    model = g.s["world"]["products"].get(mid) if mid else None
+    if not model or model["status"] == "discontinued":
         model = world.successor(g, model) if model else world.newest_model(g, job["system"])
+    return model["id"] if model else None
+
+
+def item_models(g, comp, calc):
+    """Model per item of the request (main job first)."""
+    from . import company as co
+    req = comp["requests"][calc["request"]]
+    items = co.request_items(req)
+    extra = list(calc.get("extra_models") or [])
+    out = [calc["model"]]
+    for k, it in enumerate(items[1:]):
+        mid = extra[k] if k < len(extra) else None
+        out.append(mid or _fit_model(g, data.JOBS[it["job"]], it["model"]))
+    return out
+
+
+def lead_days(g, comp, calc):
+    from . import company as co, supply
+    req = comp["requests"][calc["request"]]
+    lead = 2
+    for it, mid in zip(co.request_items(req), item_models(g, comp, calc)):
+        m = g.s["world"]["products"].get(mid) if mid else None
+        if m:
+            lead = max(lead, supply.best_days(g, m, it["qty"]))
+    return lead
+
+
+def new_calc(g, comp, req, model_id=None):
+    from . import company as co
+    job = data.JOBS[req["job"]]
+    day = g.s["day"]
+    mid = _fit_model(g, job, model_id or req.get("model"))
     cid = g.new_id("CA")
     calc = {"id": cid, "request": req["id"], "status": "draft", "lines": [], "labour_rate": LABOUR_RATE,
-            "markup": 25.0, "discount": 0.0, "fixed_price": None, "model": model["id"] if model else None,
+            "markup": 25.0, "discount": 0.0, "fixed_price": None, "model": mid,
             "qty": req["qty"], "start": None, "valid_until": add_workdays(day, 15), "due": req["expires"],
-            "quote": None, "wo": None, "created": day, "sent": None}
+            "quote": None, "wo": None, "created": day, "sent": None,
+            "extra_models": [_fit_model(g, data.JOBS[it["job"]], it["model"]) for it in co.request_items(req)[1:]]}
     comp["calcs"][cid] = calc
     rebuild(g, comp, calc)
-    lead = model["lead"] if model else 2
-    calc["start"] = max(req["desired"], add_workdays(day, lead + 3))
+    calc["start"] = max(req["desired"], add_workdays(day, lead_days(g, comp, calc) + 3))
     return calc
 
 
 def rebuild(g, comp, calc):
-    """(Re)create the standard lines from the job; extra lines you added are kept."""
+    """(Re)create the standard lines from the job(s); extra lines you added are kept."""
+    from . import company as co
     req = comp["requests"][calc["request"]]
-    job = data.JOBS[req["job"]]
     cust = comp["customers"][req["customer"]]
     extras = [l for l in calc["lines"] if l["kind"] == "other"]
-    days = math.ceil(job["hours"] / (8.0 * job["crew"]))
+    items = co.request_items(req)
+    items[0]["qty"] = calc.get("qty") or items[0]["qty"]
+    models = item_models(g, comp, calc)
+    combined = len(items) > 1
     dist = world.distance(comp["hq"], cust["city"])
-    lines = [{"kind": "labour", "desc": "Labour, %d person(s)" % job["crew"], "qty": job["hours"], "unit": "h",
-              "cost": LABOUR_COST, "price": calc["labour_rate"]},
-             {"kind": "travel", "desc": "Travel %d km x2, %s" % (dist, cust["city"]), "qty": days, "unit": "trip",
-              "cost": round(dist * 2 * TRAVEL_COST, 2), "price": round(dist * 2 * TRAVEL_COST, 2)}]
-    if job["system"] and calc["model"]:
-        m = g.s["world"]["products"][calc["model"]]
-        cost = contracts.price(g, comp, data.DEFAULT_SUPPLIER["products"], world.product_price(g, m))
-        lines.append({"kind": "product", "desc": "%s [%s]" % (m["name"], m["id"]), "qty": calc["qty"], "unit": "pcs",
-                      "cost": cost, "price": round(cost * (1 + calc["markup"] / 100.0), 2)})
-    if job["materials"]:
-        lines.append({"kind": "materials", "desc": "Installation materials", "qty": 1, "unit": "set",
-                      "cost": job["materials"], "price": round(job["materials"] * (1 + calc["markup"] / 100.0), 2)})
+    lines = []
+    days = 0
+    for it, mid in zip(items, models):
+        job = data.JOBS[it["job"]]
+        hours = data.job_hours(it["job"], it["qty"])
+        days += hours / (8.0 * job["crew"])
+        pre = (job["name"] + ": ") if combined else ""
+        lines.append({"kind": "labour", "desc": "%sLabour, %d person(s)" % (pre, job["crew"]), "qty": hours, "unit": "h",
+                      "cost": LABOUR_COST, "price": calc["labour_rate"]})
+        if job["system"] and mid:
+            m = g.s["world"]["products"][mid]
+            cost = contracts.price(g, comp, data.DEFAULT_SUPPLIER["products"], world.product_price(g, m))
+            lines.append({"kind": "product", "desc": "%s [%s]" % (m["name"], m["id"]), "qty": it["qty"], "unit": "pcs",
+                          "cost": cost, "price": round(cost * (1 + calc["markup"] / 100.0), 2)})
+        mat = data.job_materials(it["job"], it["qty"])
+        if mat:
+            lines.append({"kind": "materials", "desc": "%sInstallation materials" % pre, "qty": 1, "unit": "set",
+                          "cost": mat, "price": round(mat * (1 + calc["markup"] / 100.0), 2)})
+    days = max(1, math.ceil(days))
+    lines.insert(1, {"kind": "travel", "desc": "Travel %d km x2, %s" % (dist, cust["city"]), "qty": days, "unit": "trip",
+                     "cost": round(dist * 2 * TRAVEL_COST, 2), "price": round(dist * 2 * TRAVEL_COST, 2)})
     lost = geography.site_hours_lost(cust)
     if lost:
         lines.append({"kind": "site", "desc": "Site access (%s%s)" % ("city centre parking" if cust.get("centre") else "",
@@ -79,22 +123,26 @@ def checklist(g, comp, calc):
     cost, price, margin = totals(calc)
     if margin < 5:
         probs.append("margin is only %.0f%%" % margin)
-    m = g.s["world"]["products"].get(calc["model"]) if calc["model"] else None
-    lead = m["lead"] if m else 2
-    if m and m["status"] == "discontinued":
-        probs.append("%s is discontinued - 'calc model %s <new>'" % (m["name"], calc["id"]))
-    elif m and m["status"] == "eol" and m["discontinue_day"] < calc["start"]:
-        probs.append("%s is discontinued on %s, before the start date" % (m["name"], fmt_day(m["discontinue_day"])))
+    from . import company as co
+    lead = lead_days(g, comp, calc)
+    for mid in item_models(g, comp, calc):
+        m = g.s["world"]["products"].get(mid) if mid else None
+        if m and m["status"] == "discontinued":
+            probs.append("%s is discontinued - choose another model" % m["name"])
+        elif m and m["status"] == "eol" and m["discontinue_day"] < calc["start"]:
+            probs.append("%s is discontinued on %s, before the start date" % (m["name"], fmt_day(m["discontinue_day"])))
     if calc["start"] < add_workdays(day, lead):
-        probs.append("start %s is before the product can arrive (%d working days)" % (fmt_day(calc["start"]), lead))
+        probs.append("start %s is before the products can arrive (%d working days)" % (fmt_day(calc["start"]), lead))
     if calc["valid_until"] <= day:
         probs.append("valid-until date has passed")
     if req["status"] != "open" and calc["status"] == "draft":
         probs.append("request is %s" % req["status"])
-    if world.job_banned(g, req["job"]):
-        probs.append("job type is banned by regulation")
-    if job["field"] not in comp["fields"]:
-        probs.append("you are not licensed for %s" % data.FIELDS[job["field"]]["name"])
+    for it in co.request_items(req):
+        j = data.JOBS[it["job"]]
+        if world.job_banned(g, it["job"]):
+            probs.append("%s is banned by regulation" % j["name"])
+        if j["field"] not in comp["fields"]:
+            probs.append("you are not licensed for %s (%s)" % (data.FIELDS[j["field"]]["name"], j["name"]))
     return probs
 
 
@@ -106,7 +154,7 @@ def status_of(comp, calc):
     return q["status"] if q else calc["status"]
 
 
-def make_quote(g, comp, req, price, start, model_id, valid_until, calc_id=None):
+def make_quote(g, comp, req, price, start, model_id, valid_until, calc_id=None, extra_models=None):
     """Send a quote to the customer. Returns the quote."""
     from . import company as co
     day = g.s["day"]
@@ -117,13 +165,18 @@ def make_quote(g, comp, req, price, start, model_id, valid_until, calc_id=None):
         respond = valid_until + random.randint(3, 20)      # this customer takes their time
     q = {"id": qid, "request": req["id"], "price": price, "start": start, "model": model_id, "status": "pending",
          "rounds": 0, "counter": None, "created": day, "respond": respond, "valid_until": valid_until, "calc": calc_id}
+    items = co.request_items(req)
+    if len(items) > 1:
+        q["models"] = list(extra_models or [it["model"] for it in items[1:]])
     comp["quotes"][qid] = q
     req["status"] = "quoted"
     cu = comp["customers"][req["customer"]]
     job = data.JOBS[req["job"]]
-    co.sent(g, comp, cu["email"], "Quote %s for %s" % (qid, job["name"]),
-            "Dear %s,\n\nFor %s we quote %s excl. VAT, start %s. This offer is valid until %s.\n\n%s" % (
-                cu["contact"], job["name"], money(price), fmt_day(start), fmt_day(valid_until), comp["name"]))
+    models = [model_id] + list(q.get("models") or [])
+    what = "\n".join("  - " + co.item_text(g, dict(it, model=mid)) for it, mid in zip(items, models))
+    co.sent(g, comp, cu["email"], "Quote %s for %s" % (qid, job["name"] + (" + %d more" % (len(items) - 1) if len(items) > 1 else "")),
+            "Dear %s,\n\nFor:\n%s\nwe quote %s excl. VAT in total, start %s. This offer is valid until %s.\n\n%s" % (
+                cu["contact"], what, money(price), fmt_day(start), fmt_day(valid_until), comp["name"]))
     if req.get("rfq"):
         from . import b2b
         b2b.rfq_quoted(g, comp, req, q)
@@ -133,7 +186,8 @@ def make_quote(g, comp, req, price, start, model_id, valid_until, calc_id=None):
 def send(g, comp, calc):
     req = comp["requests"][calc["request"]]
     cost, price, margin = totals(calc)
-    q = make_quote(g, comp, req, round(price, -1) or price, calc["start"], calc["model"], calc["valid_until"], calc["id"])
+    q = make_quote(g, comp, req, round(price, -1) or price, calc["start"], calc["model"], calc["valid_until"], calc["id"],
+                   extra_models=item_models(g, comp, calc)[1:])
     calc["status"] = "sent"
     calc["quote"] = q["id"]
     calc["sent"] = g.s["day"]
@@ -194,7 +248,7 @@ def late_action(g, comp, q, action, price=None):
         wo = co.accept_quote(g, comp, q)
         co.sent(g, comp, cust["email"], "Re: quote %s" % q["id"], "Of course - we honour our price of %s." % money(q["price"]))
         comp["reputation"] = min(100, comp["reputation"] + 0.5)
-        return "You honour the old price of %s. Work order %s created (start %s)." % (money(q["price"]), wo["id"], fmt_day(wo["promised"]))
+        return "You honour the old price of %s. Work order %s created (start %s)." % (money(q["price"]), ", ".join(wo.get("bundle") or [wo["id"]]), fmt_day(wo["promised"]))
     if action == "requote":
         q["late_price"] = q["price"]
         q["price"] = price
