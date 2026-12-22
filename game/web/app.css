@@ -494,3 +494,11 @@ ol.items { margin: 4px 0 6px; padding-left: 20px; } ol.items li { margin: 2px 0;
 @media (max-width: 700px) { .sup-tbl td:nth-child(5), .sup-tbl th:nth-child(5) { display: none; } }
 .sup-opt input[type=radio] { width: auto; flex: none; margin: 0; }
 .sup-opt { justify-content: flex-start; text-align: left; }
+/* stacked planning page (tablet/phone): the to-plan list scrolls with the page and the board
+   never draws over it */
+.board { position: relative; isolation: isolate; }
+@media (max-width: 800px) {
+  .plan-wrap { display: flex; flex-direction: column; }
+  .plan-pool { position: static; max-height: 45vh; width: 100%; isolation: isolate; }
+  .plan-wrap .board { width: 100%; }
+}
