@@ -1390,6 +1390,11 @@ def _make_po(g, comp, kind, item, qty, net, lead, name, wo=None, bill=False, veh
           "supplier": spec["name"], "vehicle": vehicle}
     comp["pos"][poid] = po
     contracts.log_purchase(g, comp, sup, net)
+    if kind in ("tool", "vehicle"):
+        # equipment and vehicles are paid when they are delivered, not when you order them
+        po["pay_on_delivery"] = round(net * (1 + data.VAT_RATE), 2)
+        po["paid"] = False
+        return po
     gross = taxes.vat_on_purchase(comp, net)
     if kind != "vehicle":
         co.book(g, comp, "cost", net)     # vehicles are depreciated yearly instead
@@ -1553,7 +1558,8 @@ def cmd_buy(g, pid, comp, args, rest):
         cost = contracts.price(g, comp, sup, t["price"] * qty) * (1 + data.VAT_RATE)
         need(comp["cash"] >= cost, "Not enough cash (%s incl. VAT needed)" % money(cost))
         po = _make_po(g, comp, "tool", key, qty, t["price"] * qty, t["days"], t["name"], sup=sup)
-        return "Ordered %s x%d for %s + VAT (%s). Delivery %s." % (t["name"], qty, money(po["cost"]), po["id"], fmt_day(po["promised"]))
+        return "Ordered %s x%d for %s + VAT (%s). Delivery %s; you pay %s when it is delivered." % (
+            t["name"], qty, money(po["cost"]), po["id"], fmt_day(po["promised"]), money(po["pay_on_delivery"]))
     if kind == "vehicle":
         need(key in data.VEHICLES, "Unknown vehicle (see 'shop vehicles')")
         v = data.VEHICLES[key]
@@ -1563,7 +1569,8 @@ def cmd_buy(g, pid, comp, args, rest):
         vid = g.new_id("V")
         comp["vehicles"][vid] = {"id": vid, "type": key, "status": "ordered", "rental_until": None, "bought": g.s["day"]}
         po = _make_po(g, comp, "vehicle", key, 1, v["price"], v["days"], v["name"], vehicle=vid, sup=sup)
-        return "Ordered %s as %s for %s + VAT. Delivery %s." % (v["name"], vid, money(po["cost"]), fmt_day(po["promised"]))
+        return "Ordered %s as %s for %s + VAT. Delivery %s; you pay %s when it is delivered." % (
+            v["name"], vid, money(po["cost"]), fmt_day(po["promised"]), money(po["pay_on_delivery"]))
     if kind == "product":
         m = find(g.s["world"]["products"], key, "product")
         need(m["status"] != "discontinued", "That product is discontinued")

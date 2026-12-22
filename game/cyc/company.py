@@ -856,6 +856,14 @@ def company_day(g, comp, day):
     for po in comp["pos"].values():
         if po["status"] == "ordered" and day >= po["arrival"]:
             po["status"] = "delivered"
+            if po.get("pay_on_delivery") and not po.get("paid"):
+                net = po["cost"]
+                taxes.vat_on_purchase(comp, net)
+                if po["kind"] != "vehicle":
+                    book(g, comp, "cost", net)     # vehicles are depreciated yearly instead
+                ledger(g, comp, -po["pay_on_delivery"], "%s %s (paid on delivery, %s)" % (po["supplier"], po["name"], po["id"]))
+                po["paid"] = True
+                po["paid_day"] = day
             if po["kind"] == "tool":
                 comp["tools"][po["item"]] = comp["tools"].get(po["item"], 0) + po["qty"]
                 g.company_event(comp, "DELIVERED %s x%d (%s)." % (data.TOOLS[po["item"]]["name"], po["qty"], po["id"]))

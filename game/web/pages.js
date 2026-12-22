@@ -568,7 +568,8 @@ route(/^\/purchasing$/, () => {
       `<button class="btn sm" data-buy="vehicle ${k}" data-qty="1">Buy</button> <button class="btn sm" data-rent="${k}">Rent</button>`])))}</div>${rentalsPanel(c)}`;
   } else {
     // purchases and rentals together; a rental booked from a work order shows that work order under For
-    const rows = vals(c.pos).map((p) => [p.ordered, idNum(p.id), tr([p.id, esc(p.name || p.item), p.qty, esc(p.supplier), { r: money(p.cost) }, esc(fmtDay(p.ordered)), esc(fmtDay(p.arrival > S.day && p.status === 'ordered' ? p.promised : p.arrival)), p.wo ? forLink(p.wo) : 'stock', badge(p.status)])]);
+    const rows = vals(c.pos).map((p) => [p.ordered, idNum(p.id), tr([p.id, esc(p.name || p.item), p.qty, esc(p.supplier), { r: money(p.cost) }, esc(fmtDay(p.ordered)), esc(fmtDay(p.arrival > S.day && p.status === 'ordered' ? p.promised : p.arrival)), p.wo ? forLink(p.wo) : p.kind === 'vehicle' ? esc(p.vehicle || 'fleet') : p.kind === 'tool' ? 'equipment' : 'stock',
+      badge(p.status) + (p.pay_on_delivery ? (p.paid ? ` <span class="small muted">paid ${esc(fmtDay(p.paid_day))}</span>` : ` <span class="small t-yellow" title="You pay when it is delivered">pay ${money(p.pay_on_delivery)} on delivery</span>`) : '')])]);
     vals(c.vehicles).filter((v) => v.rental_until != null).forEach((v) => { const t = ST.vehicles[v.type]; const from = v.rental_from != null ? v.rental_from : v.bought;
       rows.push([v.bought, idNum(v.id), tr([v.id, `${esc(t.name)} <span class="chip">rental</span>`, 1, 'Rental', { r: money(t.rent * (v.rental_until - from)) }, esc(fmtDay(v.bought)), esc(fmtDay(from)) + ' - ' + esc(fmtDay(v.rental_until - 1)), v.for_wo ? forLink(v.for_wo) : 'company', v.status === 'reserved' ? badge('scheduled', 'booked') : badge('active', 'rented')])]); });
     vals(c.tool_rentals).filter((r) => r.status !== 'cancelled').forEach((r) => {

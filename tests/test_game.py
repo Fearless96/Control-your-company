@@ -1144,6 +1144,43 @@ class SupplierRenegotiation(unittest.TestCase):
         self.assertIn("only renegotiate an active", run(g, pid, "supplier end %s" % sc["id"]) and run(g, pid, "supplier renegotiate %s 5" % sc["id"]))
 
 
+class PayOnDelivery(unittest.TestCase):
+    def test_vehicle_and_tool_paid_when_delivered(self):
+        random.seed(21)
+        g = Game(mode="single")
+        pid = g.add_player("P")
+        g.connected = {pid}
+        g.create_company_for(pid, "Pay BV", "electrical", "Brightwater")
+        comp = g.active(pid)
+        from cyc import data
+        vkey = next(iter(data.VEHICLES))
+        tkey = next(iter(data.TOOLS))
+        cash = comp["cash"]
+        out = run(g, pid, "buy vehicle %s" % vkey)
+        self.assertIn("when it is delivered", out)
+        run(g, pid, "buy tool %s 2" % tkey)
+        self.assertEqual(comp["cash"], cash, "nothing is paid at order time")
+        pos = [p for p in comp["pos"].values() if p["kind"] in ("vehicle", "tool")]
+        self.assertEqual(len(pos), 2)
+        tool_po = next(p for p in pos if p["kind"] == "tool")
+        veh_po = next(p for p in pos if p["kind"] == "vehicle")
+        paid_lines = lambda: [l for l in comp["ledger"] if "paid on delivery" in l["text"]]
+        while tool_po["status"] == "ordered" or veh_po["status"] == "ordered":
+            before = len(paid_lines())
+            run(g, pid, "end")
+            for po in (tool_po, veh_po):
+                if po["status"] == "delivered":
+                    self.assertTrue(po["paid"])
+            if veh_po["status"] == "ordered":
+                self.assertNotEqual(comp["vehicles"][veh_po["vehicle"]]["status"], "active")
+                self.assertFalse(veh_po["paid"])
+        lines = paid_lines()
+        self.assertEqual(len(lines), 2, "each order is paid exactly once")
+        self.assertAlmostEqual(sum(-l["amount"] for l in lines), tool_po["pay_on_delivery"] + veh_po["pay_on_delivery"], places=2)
+        run(g, pid, "end")
+        self.assertEqual(len(paid_lines()), 2)
+
+
 class GameWindow(unittest.TestCase):
     """The game window: a local web server that runs the same game commands."""
 
