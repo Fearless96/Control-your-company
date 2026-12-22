@@ -125,6 +125,9 @@ def _company(g, pid, comp):
                        _court=commands_court.why_not(g, inv), _owed=commands_court.outstanding(inv))
         invs[iid] = inv
     out["invoices"] = invs
+    from . import commands_customer
+    out["contracts"] = {k: dict(mc, _debts=[i["id"] for i in commands_customer.debts(g, comp, mc["customer"])])
+                        for k, mc in comp["contracts"].items()}
     out["_alerts"] = _alerts(g, pid)
     out["_unlockable"] = [f for f, x in data.FIELDS.items()
                           if f not in comp["fields"] and all(r in comp["fields"] for r in x["requires"])]

@@ -22,6 +22,8 @@ def cmd_contracts(g, pid, comp, args, rest):
             st += " %s" % money(mc["counter"])
         if st == "terminating":
             st += " (ends %s)" % fmt_day(mc["end"])[4:]
+        if mc.get("hold"):
+            st += " - ON HOLD (unpaid)"
         rows.append([mc["id"], cu["name"][:22], data.FIELDS[mc["field"]]["name"], money(mc["fee"]) + "/mo", mc["visits"],
                      fmt_day(mc["next_visit"])[4:] if mc["next_visit"] is not None and mc["status"] == "active" else "-", st])
     out = [header("Maintenance contracts"),
@@ -35,11 +37,21 @@ def cmd_contracts(g, pid, comp, args, rest):
     return "\n".join(out)
 
 
-@cmd("Contracts & suppliers", "contract offer|accept|counter|withdraw|end|<MC> ...")
+@cmd("Contracts & suppliers", "contract offer|accept|counter|withdraw|end|refuse|resume|<MC> ...")
 def cmd_contract(g, pid, comp, args, rest):
-    """Maintenance contracts: contract offer <CU> <field> <fee/month> [visits=2]; contract accept|counter|withdraw|end <MC>."""
+    """Maintenance contracts: contract offer <CU> <field> <fee/month> [visits=2]; contract accept|counter|withdraw|end <MC>;
+    contract refuse <MC> (no maintenance while the customer has unpaid invoices); contract resume <MC>."""
     need(args, "Usage: contract offer <customer> <field> <monthly fee> [visits=2] | contract <MC>")
     sub = args[0].lower()
+    if sub in ("refuse", "hold", "resume"):
+        from . import commands_customer as cc
+        need(len(args) >= 2, "Usage: contract %s <MC>" % sub)
+        mc = find(comp["contracts"], args[1], "contract")
+        if sub == "resume":
+            need(mc.get("hold"), "Maintenance for %s is not on hold" % mc["id"])
+            cc.resume_visits(g, comp, mc, by_player=True)
+            return "Maintenance for %s resumes.%s" % (mc["id"], " The held visit is planned today." if mc["next_visit"] == g.s["day"] else "")
+        return cc.refuse_visit(g, comp, mc)
     if sub == "offer":
         kv, pos = kv_args(args[1:])
         need(len(pos) >= 3, "Usage: contract offer <customer> <field> <monthly fee> [visits=2]")
@@ -91,7 +103,9 @@ def cmd_contract(g, pid, comp, args, rest):
                       "Customer: %s (%s, %s)" % (cu["name"], cu["contact"], cu["email"]),
                       "Field: %s   Fee: %s/month excl. VAT   Visits per year: %d" % (data.FIELDS[mc["field"]]["name"], money(mc["fee"]), mc["visits"]),
                       "Status: %s   Started: %s   Ends: %s" % (mc["status"], fmt_day(mc["start"]), fmt_day(mc["end"])),
-                      "Next visit: %s   Current visit work order: %s   Missed visits: %d" % (fmt_day(mc["next_visit"]), mc["visit_wo"] or "-", mc["missed"])])
+                      "Next visit: %s   Current visit work order: %s   Missed visits: %d" % (fmt_day(mc["next_visit"]), mc["visit_wo"] or "-", mc["missed"])]
+                     + (["ON HOLD since %s: no maintenance until %s is paid ('contract resume %s' to lift it)." % (
+                         fmt_day(mc["hold"]["since"]), ", ".join(mc["hold"]["invoices"]), mc["id"])] if mc.get("hold") else []))
 
 
 # ======================================================================= suppliers

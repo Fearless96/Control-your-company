@@ -434,6 +434,11 @@ def cmd_status(g, pid, comp, args, rest):
     for mc in comp["contracts"].values():
         if mc["status"] == "countered":
             alerts.append("Maintenance contract %s: customer counter offer" % mc["id"])
+    from . import commands_customer as ccu
+    for w in comp["workorders"].values():
+        r = ccu.open_request(w)
+        if r:
+            alerts.append("%s: customer asks for %s %s - 'reschedule %s accept|decline'" % (w["id"], fmt_day(r["day"]), ccu._clock(r["hour"]), w["id"]))
     for q in comp["quotes"].values():
         if q["status"] == "late":
             alerts.append("Quote %s: customer wants the expired price - honour/requote/decline by %s" % (q["id"], fmt_day(q["late_deadline"])))
@@ -631,12 +636,17 @@ def cmd_msg(g, pid, comp, args, rest):
     return _message_staff(g, comp, to, rest.split(None, 1)[1])
 
 
-@cmd("Mail & contacts", "call <CU|E>", aliases=("phone",))
+@cmd("Mail & contacts", "call <CU|E|INV>", aliases=("phone",))
 def cmd_call(g, pid, comp, args, rest):
-    """Phone a customer (feedback on quotes, repeat work) or an employee (status, morale)."""
-    need(args, "Usage: call <customer|employee>")
+    """Phone a customer (feedback on quotes, repeat work, or payment when they owe you), an employee (status, morale) or call about an overdue invoice."""
+    need(args, "Usage: call <customer|employee|invoice>")
     key = args[0].upper()
     day = g.s["day"]
+    from . import commands_customer
+    if key in comp["invoices"]:
+        return commands_customer.payment_call(g, comp, comp["invoices"][key])
+    if key in comp["customers"] and commands_customer.overdue(comp, key, day):
+        return COMMANDS["paycall"](g, pid, comp, [key], key)
     if key in comp["employees"]:
         e = comp["employees"][key]
         if day - e.get("last_contact", -99) >= 5:
@@ -685,11 +695,25 @@ def cmd_call(g, pid, comp, args, rest):
 
 
 # ======================================================================= CUSTOMERS
-@cmd("Customers", "customers")
+def customer_matches(cu, text):
+    """Search on customer number (CU12 or 12), name, city, street, contact, e-mail or phone."""
+    t = text.strip().lower()
+    if not t:
+        return True
+    num = t[2:] if t.startswith("cu") and t[2:].isdigit() else t
+    if num.isdigit():
+        return cu["id"].lower() == "cu" + num
+    return t in " ".join(str(cu.get(k) or "") for k in ("id", "name", "city", "street", "contact", "email", "phone")).lower()
+
+
+@cmd("Customers", "customers [search]")
 def cmd_customers(g, pid, comp, args, rest):
-    """List customers and their contact details."""
+    """List customers; search on customer number (CU12 or 12), name, city, street, contact or phone."""
+    text = rest
     rows = [[cu["id"], cu["name"][:24], cu["type"][:4], cu["city"], cu["contact"][:18], cu["email"], cu["phone"], cu["jobs_done"]]
-            for cu in comp["customers"].values()]
+            for cu in comp["customers"].values() if customer_matches(cu, text)]
+    if not rows:
+        return "No customer matches '%s'." % text
     return table(["ID", "Name", "Type", "City", "Contact", "E-mail", "Phone", "Jobs"], rows)
 
 
@@ -1157,6 +1181,9 @@ def _set_schedule(g, comp, w, d, h):
             w["id"], fmt_day(d), sch.clock(h), sch.describe(conf),
             " First free time: %s %s ('schedule %s first')." % (fmt_day(free[0]), sch.clock(free[1]), w["id"]) if free else ""))
     changed = w["scheduled"] != d or w.get("start_hour", 0) != h
+    if changed:
+        from . import commands_customer
+        commands_customer.schedule_changed(w, d, h)
     if changed and w.get("missed"):
         w["replanned"] = g.s["day"]          # the missed days are dealt with
     w["scheduled"] = d
@@ -2172,3 +2199,4 @@ from . import commands_stock  # noqa: E402,F401  (stock room and apprentice pair
 from . import commands_rental  # noqa: E402,F401  (renting vans and equipment for a period)
 from . import commands_collect  # noqa: E402,F401  (debt collection)
 from . import commands_court  # noqa: E402,F401  (court cases)
+from . import commands_customer  # noqa: E402,F401  (reschedule requests, payment calls, maintenance on hold)

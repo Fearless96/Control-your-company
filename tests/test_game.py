@@ -792,6 +792,141 @@ class DebtCollection(unittest.TestCase):
         self.assertEqual(inv["status"], "paid")
 
 
+class CustomerContact(unittest.TestCase):
+    def _game(self, seed=21):
+        random.seed(seed)
+        g = Game(mode="single")
+        pid = g.add_player("C")
+        g.connected = {pid}
+        g.create_company_for(pid, "Contact BV", "electrical", "Brightwater")
+        return g, pid, g.active(pid)
+
+    def _planned(self, g, pid, comp):
+        from cyc import company as co
+        from cyc.util import add_workdays
+        req = next(iter(comp["requests"].values()))
+        w = co.create_workorder(g, comp, req["customer"], req["job"], req.get("model"), req.get("qty", 1), 1500, g.s["day"] + 10)
+        run(g, pid, "schedule %s +5 08:00" % w["id"])
+        self.assertEqual(w["scheduled"], add_workdays(g.s["day"], 5))
+        return w
+
+    def test_customer_asks_for_another_date(self):
+        from cyc import commands_customer as cc
+        g, pid, comp = self._game()
+        w = self._planned(g, pid, comp)
+        self.assertIn("no open request", run(g, pid, "reschedule %s accept" % w["id"]))
+        cc._ask(g, comp, w, g.s["day"])
+        r = w["resched"]
+        self.assertTrue(any(m.get("ref") == w["id"] for m in comp["inbox"]))
+        self.assertIn("customer asks", run(g, pid, "status"))
+        out = run(g, pid, "reschedule %s accept" % w["id"])
+        self.assertIn("confirmed", out)
+        self.assertEqual((w["scheduled"], w["start_hour"]), (r["day"], r["hour"]))
+        self.assertEqual(r["status"], "accepted")
+        self.assertTrue(w["informed"])
+        self.assertEqual(w["sat_adjust"], cc.ACCEPT_BONUS)
+        # a second job: decline, and a third: never answer
+        w2 = self._planned(g, pid, comp)
+        cc._ask(g, comp, w2, g.s["day"])
+        planned = w2["scheduled"]
+        self.assertIn("stays on", run(g, pid, "reschedule %s decline" % w2["id"]))
+        self.assertEqual(w2["scheduled"], planned)
+        self.assertEqual(w2["sat_adjust"], -cc.DECLINE_PENALTY)
+        w3 = self._planned(g, pid, comp)
+        cc._ask(g, comp, w3, g.s["day"])
+        while g.s["day"] < w3["scheduled"]:
+            run(g, pid, "end")
+        self.assertEqual(w3["resched"]["status"], "ignored")
+        self.assertEqual(w3["sat_adjust"], -cc.IGNORE_PENALTY)
+
+    def test_requests_happen_sometimes(self):
+        from cyc import commands_customer as cc
+        g, pid, comp = self._game()
+        w = self._planned(g, pid, comp)
+        random.seed(1)
+        asked = 0
+        for _ in range(400):
+            w.pop("resched", None)
+            cc.reschedule_daily(g, comp, g.s["day"] if g.s["day"] % 7 < 5 else g.s["day"] + 2)
+            asked += bool(w.get("resched"))
+        self.assertTrue(0 < asked < 30, asked)
+
+    def test_call_customer_about_unpaid_invoice(self):
+        g, pid, comp = self._game()
+        from cyc import company
+        cu = next(k for k, v in comp["customers"].items() if not v.get("company"))
+        inv = company.create_invoice(g, comp, cu, 1000, "Work")
+        inv["ignores"] = 0
+        inv["pay_day"] = g.s["day"] + 10000
+        self.assertIn("not overdue", run(g, pid, "call %s" % inv["id"]))
+        g.s["day"] = inv["due"] + 3
+        random.seed(3)
+        out = run(g, pid, "call %s" % inv["id"])
+        self.assertIn("today", run(g, pid, "call %s" % inv["id"]))
+        self.assertEqual(inv["reminders"], 1, "a call counts as a reminder")
+        for _ in range(10):
+            if inv["pay_day"] < 10000:
+                break
+            g.s["day"] += 1
+            out = run(g, pid, "paycall %s" % cu)
+        self.assertLess(inv["pay_day"], g.s["day"] + 20, out)
+        for _ in range(25):
+            if inv["status"] == "paid":
+                break
+            run(g, pid, "end")
+        self.assertEqual(inv["status"], "paid")
+        self.assertIn("already paid", run(g, pid, "call %s" % inv["id"]))
+
+    def test_refuse_maintenance_while_unpaid(self):
+        g, pid, comp = self._game()
+        from cyc import company
+        cu = next(v for v in comp["customers"].values() if not v.get("company"))
+        mc = {"id": "MC1", "customer": cu["id"], "field": "electrical", "job": "maint_electrical", "fee": 40, "visits": 2,
+              "status": "active", "start": g.s["day"], "end": None, "next_visit": g.s["day"] + 1, "visit_wo": None, "missed": 0,
+              "created": g.s["day"], "rounds": 0}
+        comp["contracts"]["MC1"] = mc
+        self.assertIn("no overdue invoices", run(g, pid, "contract refuse MC1"))
+        inv = company.create_invoice(g, comp, cu["id"], 500, "Work")
+        inv["ignores"] = 99
+        inv["pay_day"] = g.s["day"] + 10000
+        g.s["day"] = inv["due"] + 1
+        mc["next_visit"] = g.s["day"]
+        seen = []
+        orig = g.company_event
+        g.company_event = lambda cp, text, minor=False: (seen.append(strip(text)), orig(cp, text, minor))
+        run(g, pid, "end")
+        g.company_event = orig
+        wo = comp["workorders"][mc["visit_wo"]]
+        self.assertTrue(any("refuse this visit" in t for t in seen), seen)
+        out = run(g, pid, "contract refuse MC1")
+        self.assertIn("on hold", out)
+        self.assertEqual(wo["status"], "cancelled")
+        self.assertIsNone(mc["visit_wo"])
+        self.assertIn("ON HOLD", run(g, pid, "contracts"))
+        for _ in range(70):
+            run(g, pid, "end")
+        self.assertIsNone(mc["visit_wo"], "no visits while the bill is open")
+        self.assertEqual(mc["missed"], 0)
+        self.assertEqual(mc["status"], "active")
+        inv["pay_day"] = g.s["day"]       # they pay
+        inv["ignores"] = 0
+        run(g, pid, "end")
+        run(g, pid, "end")
+        self.assertNotIn("hold", mc)
+        self.assertIsNotNone(mc["visit_wo"], "the held visit is planned once they pay")
+
+    def test_search_customer_number(self):
+        g, pid, comp = self._game()
+        ids = sorted(comp["customers"], key=lambda k: int(k[2:]))
+        one = comp["customers"][ids[0]]
+        out = run(g, pid, "customers %s" % ids[0][2:])
+        self.assertIn(one["name"][:24], out)
+        self.assertEqual(sum(1 for cid in ids if cid + " " in out + " " or cid + "\n" in out), 1, out)
+        self.assertIn(one["name"][:24], run(g, pid, "customers %s" % ids[0].lower()))
+        self.assertIn("No customer matches", run(g, pid, "customers CU99999"))
+        self.assertIn(one["name"][:24], run(g, pid, "customers %s" % one["city"]))
+
+
 class GameWindow(unittest.TestCase):
     """The game window: a local web server that runs the same game commands."""
 

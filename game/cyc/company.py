@@ -648,7 +648,7 @@ def complete_workorder(g, comp, wo, crew, day):
         g.company_event(comp, c("MAINTENANCE DONE", "green") + " %s for contract %s (covered by the monthly fee)." % (wo["id"], wo["contract"]))
         return
     skill = sum(e["skill"] for e in crew) / float(len(crew))
-    sat = 58 + skill * 6 + (6 if wo["informed"] else 0) - wo["delay_days"] * 3
+    sat = 58 + skill * 6 + (6 if wo["informed"] else 0) - wo["delay_days"] * 3 + wo.get("sat_adjust", 0)
     if day > wo["promised"] + 10:
         sat -= min(20, (day - wo["promised"] - 10) // 2)
     sat = max(0, min(100, int(sat + random.randint(-6, 6))))
@@ -794,6 +794,8 @@ def company_day(g, comp, day):
     from . import commands_collect, commands_court
     commands_collect.daily(g, comp, day)
     commands_court.daily(g, comp, day)
+    from . import commands_customer
+    commands_customer.daily(g, comp, day)
     office = has_office(comp, day)
     if office and comp["deposits"]:
         total = sum(d["amount"] for d in comp["deposits"].values())

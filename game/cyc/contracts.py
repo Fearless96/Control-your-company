@@ -90,7 +90,10 @@ def maintenance_daily(g, comp, day):
         if wo and wo["status"] in ("closed", "cancelled"):
             mc["visit_wo"] = None
             wo = None
-        if not wo and mc["status"] == "active" and day >= mc["next_visit"]:
+        from . import commands_customer as cc
+        if cc.hold_daily(g, comp, mc, day):
+            pass                                  # visits on hold until the customer pays
+        elif not wo and mc["status"] == "active" and day >= mc["next_visit"]:
             wo = co.create_workorder(g, comp, mc["customer"], mc["job"], None, 1, 0, add_workdays(day, 10))
             wo["contract"] = mc["id"]
             wo["materials_ready"] = True
@@ -99,6 +102,10 @@ def maintenance_daily(g, comp, day):
             mc["next_visit"] = day + int(365 / mc["visits"])
             g.company_event(comp, c("MAINTENANCE DUE", "cyan") + " %s at %s: work order %s created. Plan it within 2 weeks." % (
                 mc["id"], cust["name"] if cust else "?", wo["id"]))
+            owed = cc.debts(g, comp, mc["customer"])
+            if owed:
+                g.company_event(comp, c("UNPAID", "yellow") + " %s still owes you %s (%s). You may refuse this visit until they pay: 'contract refuse %s'." % (
+                    cust["name"] if cust else "?", money(sum(i["amount"] for i in owed)), ", ".join(i["id"] for i in owed), mc["id"]))
         elif wo and day - mc.get("visit_due", day) in (30, 60):
             mc["missed"] += 1
             co.mail(g, comp, cust["name"], "Maintenance overdue (%s)" % mc["id"],

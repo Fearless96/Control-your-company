@@ -484,3 +484,6 @@ html[data-theme="dark"] .badge.missed-old { background: #2a3236; color: #9aa7ad;
   .kv > div { min-width: 0; overflow-wrap: anywhere; }
   .board.hourly table th:first-child, .board.hourly table td:first-child { width: 118px !important; }
 }
+
+.req-banner { border-left: 4px solid var(--accent, #2a7ae2); }
+.req-banner p { margin: 6px 0; }

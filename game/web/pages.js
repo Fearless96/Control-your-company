@@ -216,13 +216,27 @@ route(/^\/quotes$/, () => {
 });
 
 // ================================================================ CUSTOMERS
+// phone a customer about an overdue invoice (once a day per invoice)
+function callBtn(i) {
+  if (i.status !== 'sent' || S.day <= i.due) return '';
+  const today = (i.call_days || []).slice(-1)[0] === S.day;
+  return `<button class="btn sm" data-run="call ${i.id}" data-show="modal" data-title="Call about ${i.id}" ${today ? 'disabled title="You already called about this invoice today"' : 'title="Phone the customer and ask them to pay (counts as a reminder)"'}>☎ Call</button> `;
+}
+// search on customer number (CU12 or 12) or on name, city, street, contact, e-mail, phone
+function customerMatch(x, qs) {
+  const t = (qs || '').trim().toLowerCase();
+  if (!t) return true;
+  const n = /^(cu)?\s*(\d+)$/.exec(t);
+  if (n) return x.id.toLowerCase() === 'cu' + n[2];
+  return [x.id, x.name, x.city, x.street, x.contact, x.email, x.phone].join(' ').toLowerCase().includes(t);
+}
 route(/^\/customers$/, () => {
   const c = co();
   const qs = PREF.get('cu-q', '');
-  const list = sortBy(vals(c.customers), (x) => x.name).filter((x) => !qs || (x.name + x.city + x.street + x.contact).toLowerCase().includes(qs.toLowerCase()));
+  const list = sortBy(vals(c.customers), (x) => x.name).filter((x) => customerMatch(x, qs));
   const pc = page('Customers', `<button class="btn primary" id="addCu">＋ New customer</button>`);
-  pc.innerHTML = `<div class="toolbar"><input id="cuQ" placeholder="Search name, city, street…" value="${esc(qs)}" style="max-width:320px"></div>
-    <div class="panel flush">${table(['ID', 'Name', 'Type', 'Address', 'City', 'Building', 'Contact', 'Phone', 'Jobs', 'Satisfaction'], list.map((x) => tr([x.id, `<b>${esc(x.name)}</b>${x.company ? ' ' + badge('rfq', 'company') : ''}`, esc(x.type), esc(x.street), esc(x.city), esc(x.building || '-') + (x.floor ? ` · fl. ${x.floor}` : ''), esc(x.contact), esc(x.phone), x.jobs_done, x.satisfaction != null ? Math.round(x.satisfaction) : '-'], '#/customers/' + x.id)))}</div>`;
+  pc.innerHTML = `<div class="toolbar"><input id="cuQ" placeholder="Search customer number (CU12 or 12), name, city, street…" title="Type a customer number like CU12 or just 12 to find that customer" value="${esc(qs)}" style="max-width:320px"></div>
+    <div class="panel flush">${table(['ID', 'Name', 'Type', 'Address', 'City', 'Building', 'Contact', 'Phone', 'Jobs', 'Satisfaction'], list.map((x) => tr([x.id, `<b>${esc(x.name)}</b>${x.company ? ' ' + badge('rfq', 'company') : ''}`, esc(x.type), esc(x.street), esc(x.city), esc(x.building || '-') + (x.floor ? ` · fl. ${x.floor}` : ''), esc(x.contact), esc(x.phone), x.jobs_done, x.satisfaction != null ? Math.round(x.satisfaction) : '-'], '#/customers/' + x.id)), { empty: qs ? `No customer matches “${esc(qs)}”.` : 'No customers yet.' })}</div>`;
   $('#cuQ').oninput = (e) => { PREF.set('cu-q', e.target.value); clearTimeout(window._cq); window._cq = setTimeout(() => { render(); const i = $('#cuQ'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }, 250); };
   $('#addCu').onclick = async () => {
     const v = await form('New customer', [{ name: 'name', label: 'Name', wide: true }, { name: 'type', label: 'Type', type: 'select', options: [['consumer', 'Consumer'], ['business', 'Business']] },
@@ -251,7 +265,7 @@ route(/^\/customers\/(CU\d+)$/, (id) => {
     <div class="map-box">${miniCityMap(x)}</div></div>
     <div class="panel"><h2>Requests</h2>${table(['Request', 'Job', 'Created', 'Status'], reqs.map((r) => tr([r.id, esc(jobName(r.job)), esc(fmtDay(r.created)), badge(r.status)])), { empty: 'No requests.' })}</div>
     <div class="panel"><h2>Work orders</h2>${table(['WO', 'Job', 'Price', 'Status'], wos.map((w) => tr([w.id, esc(jobName(w.job)), { r: money(w.price) }, badge(w.status)], '#/wo/' + w.id)), { empty: 'No work orders.' })}</div>
-    <div class="panel"><h2>Invoices</h2>${table(['Invoice', 'Amount', 'Due', 'Status'], inv.map((i) => tr([i.id, { r: money(i.amount) }, esc(fmtDay(i.due)), badge(i.status)])), { empty: 'No invoices.' })}</div>`;
+    <div class="panel"><h2>Invoices</h2>${table(['Invoice', 'Amount', 'Due', 'Status', ''], inv.map((i) => tr([i.id, { r: money(i.amount) }, S.day > i.due && i.status === 'sent' ? `<b class="t-red">${esc(fmtDay(i.due))}</b>` : esc(fmtDay(i.due)), badge(i.status === 'sent' && S.day > i.due ? 'overdue' : i.status), callBtn(i)])), { empty: 'No invoices.' })}</div>`;
   $('#cuNotes').onclick = async () => { const v = await form('Notes', [{ name: 'n', label: 'Notes', value: x.notes || '', wide: true }], 'Save'); if (v) run(`customer edit ${id} notes=${q(v.n || '-')}`); };
   $('#cuReq').onclick = async () => { const jobs = Object.entries(ST.jobs).filter(([, j]) => !j.maint && c.fields.includes(j.field)); const v = await form('Register a request', [{ name: 'job', label: 'Job', type: 'select', options: jobs.map(([k, j]) => [k, j.name]) }], 'Register'); if (v) run(`request add ${id} ${v.job}`); };
   $('#mcOffer').onclick = () => maintenanceDialog(id);
@@ -316,7 +330,12 @@ route(/^\/wo\/(WO\d+)$/, (id) => {
   const days = workdays(S.day + (isWeekend(S.day) ? 0 : 1), 1)[0];
   const rfqs = vals(c.rfqs).filter((r) => r.wo === id);
   const blockers = w._blockers || [];
-  pc.innerHTML = `<div class="grid2">
+  const rq = w.resched && w.resched.status === 'open' ? w.resched : null;
+  const hh = (h) => String(8 + (h || 0)).padStart(2, '0') + ':00';
+  pc.innerHTML = `${rq ? `<div class="panel req-banner"><div class="panel-head"><h2>📅 The customer asks for another ${rq.kind === 'date' ? 'date' : 'time'}</h2></div>
+      <p>${esc(cu.contact)}: “${esc(rq.why.charAt(0).toUpperCase() + rq.why.slice(1))}.” Planned now: <b>${esc(fmtDay(w.scheduled))} ${hh(w.start_hour)}</b> → asked: <b>${esc(fmtDay(rq.day))} ${hh(rq.hour)}</b>.</p>
+      <div class="flex"><button class="btn primary" data-run="reschedule ${id} accept">Accept ${esc(fmtDay(rq.day))} ${hh(rq.hour)}</button><button class="btn" id="rqOther">Offer another date…</button><button class="btn danger" data-run="reschedule ${id} decline">Decline</button></div>
+      <p class="small muted">Saying yes makes the customer happier; saying no, or not answering before the planned day, costs satisfaction.</p></div>` : ''}<div class="grid2">
     <div><div class="panel"><div class="panel-head"><h2>${esc(job.name)}</h2><div class="actions"><b>${money(w.price)}</b> <span class="muted small">excl. VAT</span></div></div>
       <div class="kv wide"><div>Customer</div><div><a href="#/customers/${cu.id}">${esc(cu.name)}</a> · ${esc(cu.contact)} · ${esc(cu.phone)}</div><div>Address</div><div>${esc(cu.street)}, ${esc(cu.city)} (${c._distances[cu.city]} km)</div>
       <div>Site</div><div>${esc(cu.building || '-')}${cu.floor ? ', floor ' + cu.floor : ''}${cu.centre ? ', city centre' : ''}</div>
@@ -353,6 +372,11 @@ route(/^\/wo\/(WO\d+)$/, (id) => {
   if ($('#woModelBtn')) $('#woModelBtn').onclick = () => run(`model ${id} ${$('#woModel').value}`);
   if ($('#orderBtn')) $('#orderBtn').onclick = async () => { const v = await form('Order materials for ' + id, [{ name: 'sup', label: 'Supplier', type: 'select', options: Object.entries(ST.suppliers).filter(([, s]) => s.sells === 'products').map(([k, s]) => [k, s.name]) }], 'Order', 'The standard wholesaler, a fast but pricey one, or a cheap but slow one. Discount contracts lower the price.'); if (v) run(`order ${id} supplier=${v.sup}`); };
   if ($('#rfqBtn')) $('#rfqBtn').onclick = () => rfqDialog(id);
+  if ($('#rqOther')) $('#rqOther').onclick = async () => {
+    const v = await form('Offer another date to ' + cu.name, [{ name: 'd', label: 'Date', type: 'date', value: isoDay(rq.day) },
+      { name: 't', label: 'Start time', type: 'select', value: hh(rq.hour), options: [0, 1, 2, 3, 4, 5, 6, 7].map((h) => [hh(h), hh(h)]) }], 'Send', 'The customer agrees to your date, but only the date and time they asked for makes them happier.');
+    if (v) run(`reschedule ${id} ${v.d} ${v.t}`);
+  };
   if ($('#rentBtn')) $('#rentBtn').onclick = () => {
     const missing = (w._blockers || []).join(' ');
     const tool = Object.keys(ST.tools).find((k) => missing.includes(ST.tools[k].name));
@@ -632,9 +656,9 @@ route(/^\/contracts$/, () => {
   const c = co();
   const pc = page('Contracts & suppliers', `<button class="btn primary" id="newMc">＋ Maintenance contract</button>`);
   const mcs = sortBy(vals(c.contracts), (m) => -idNum(m.id));
-  pc.innerHTML = `<div class="panel"><h2>Maintenance contracts</h2>${table(['Contract', 'Customer', 'Field', 'Fee', 'Visits / year', 'Next visit', 'Status', ''], mcs.map((m) => tr([m.id, esc(cust(m.customer).name), esc(fieldName(m.field)), { r: money(m.fee) + '/mo' }, m.visits, m.next_visit != null ? esc(fmtDay(m.next_visit)) : '-',
-      badge(m.status, m.status === 'countered' ? 'counter ' + money(m.counter) : m.status === 'terminating' ? 'ends ' + fmtDay(m.end) : null),
-      m.status === 'countered' ? `<button class="btn sm ok" data-run="contract accept ${m.id}">Accept</button> <button class="btn sm" data-run="contract withdraw ${m.id}">Withdraw</button>` : m.status === 'active' ? `<button class="btn sm danger" data-run="contract end ${m.id}" data-confirm="End contract ${m.id}? It stops after one month notice.">End</button>` : m.status === 'offered' ? `<button class="btn sm" data-run="contract withdraw ${m.id}">Withdraw</button>` : ''])), { empty: 'No maintenance contracts. Happy customers are the best candidates.' })}</div>
+  pc.innerHTML = `<div class="panel"><h2>Maintenance contracts</h2><p class="small muted">A contract customer with overdue invoices can be refused maintenance until they pay; the visits start again by themselves once everything is paid.</p>${table(['Contract', 'Customer', 'Field', 'Fee', 'Visits / year', 'Next visit', 'Status', ''], mcs.map((m) => tr([m.id, esc(cust(m.customer).name), esc(fieldName(m.field)), { r: money(m.fee) + '/mo' }, m.visits, m.next_visit != null ? esc(fmtDay(m.next_visit)) : '-',
+      badge(m.status, m.status === 'countered' ? 'counter ' + money(m.counter) : m.status === 'terminating' ? 'ends ' + fmtDay(m.end) : null) + (m.hold ? ` <span class="badge missed" title="${esc('No maintenance until ' + m.hold.invoices.join(', ') + ' is paid')}">on hold: unpaid</span>` : (m._debts || []).length && ['active', 'terminating'].includes(m.status) ? ` <span class="badge warning" title="${esc('Overdue: ' + m._debts.join(', '))}">owes you</span>` : ''),
+      (m.hold ? `<button class="btn sm" data-run="contract resume ${m.id}">Resume visits</button> ` : (m._debts || []).length && ['active', 'terminating'].includes(m.status) ? `<button class="btn sm danger" data-run="contract refuse ${m.id}" data-confirm="${esc(`Refuse maintenance under ${m.id} until ${cust(m.customer).name} pays ${m._debts.join(', ')}? A planned visit is cancelled; visits resume by themselves once they pay.`)}">Refuse maintenance</button> ` : '') + (m.status === 'countered' ? `<button class="btn sm ok" data-run="contract accept ${m.id}">Accept</button> <button class="btn sm" data-run="contract withdraw ${m.id}">Withdraw</button>` : m.status === 'active' ? `<button class="btn sm danger" data-run="contract end ${m.id}" data-confirm="End contract ${m.id}? It stops after one month notice.">End</button>` : m.status === 'offered' ? `<button class="btn sm" data-run="contract withdraw ${m.id}">Withdraw</button>` : '')])), { empty: 'No maintenance contracts. Happy customers are the best candidates.' })}</div>
     <div class="panel"><h2>Suppliers</h2><p class="small muted">Ask for a discount contract: a lower price in exchange for a minimum monthly purchase.</p>${table(['Supplier', 'Sells', 'Contract', ''], Object.entries(ST.suppliers).map(([k, s]) => { const sc = vals(c.supplier_contracts).filter((x) => x.supplier === k).pop();
       return tr([`<b>${esc(s.name)}</b>`, esc(s.sells), sc ? badge(sc.status, sc.status === 'active' ? `${sc.discount}% off, min ${money(sc.min_spend)}/mo` : sc.status === 'countered' ? `counter ${sc.counter}%` : null) : '-',
         sc && sc.status === 'countered' ? `<button class="btn sm ok" data-run="supplier accept ${sc.id}">Accept</button>` : sc && sc.status === 'active' ? `<button class="btn sm danger" data-run="supplier end ${sc.id}" data-confirm="End the contract with ${esc(s.name)}?">End</button>` : `<button class="btn sm" data-sup="${k}">Ask for discount</button>`]); }))}</div>`;
@@ -662,7 +686,7 @@ route(/^\/finance$/, () => {
       { r: i.reminders ? `${i.reminders}${i._ignored ? `<br><span class="small t-red">${i._ignored} ignored</span>` : ''}` : '0' },
       i.status === 'collector' ? `<span class="badge warning" title="Expected news around ${esc(fmtDay(i.collector.outcome_day))}">with debt collector</span>`
         : i.status !== 'sent' ? `${badge('warning', i.status)} ${courtBtn(i)}`
-        : (S.day > i.due + 25 ? courtBtn(i) + ' ' : '') + (S.day >= i.due - 2 ? `<button class="btn sm" data-run="remind ${i.id}">Remind</button> ` : '') + (S.day > i.due ? `<button class="btn sm ${(i._collect || []).length ? '' : 'danger'}" ${(i._collect || []).length ? `disabled title="${esc('Not yet: ' + i._collect.join('; '))}"` : ''} data-run="collect ${i.id}" data-confirm="Hand ${i.id} (${money(i.amount)}) to the debt collector? File fee €45, they keep 10% of what they recover. The customer will not be happy.">Debt collector</button>` : '')])), { empty: 'No open invoices.' })}
+        : (i.promise != null && i.promise >= S.day ? `<span class="small t-yellow">promised ${esc(fmtDay(i.promise))}</span><br>` : '') + (S.day > i.due + 25 ? courtBtn(i) + ' ' : '') + callBtn(i) + (S.day >= i.due - 2 ? `<button class="btn sm" data-run="remind ${i.id}">Remind</button> ` : '') + (S.day > i.due ? `<button class="btn sm ${(i._collect || []).length ? '' : 'danger'}" ${(i._collect || []).length ? `disabled title="${esc('Not yet: ' + i._collect.join('; '))}"` : ''} data-run="collect ${i.id}" data-confirm="Hand ${i.id} (${money(i.amount)}) to the debt collector? File fee €45, they keep 10% of what they recover. The customer will not be happy.">Debt collector</button>` : '')])), { empty: 'No open invoices.' })}
       <p class="small muted">You can send the debt collector when an invoice is more than 7 days overdue and the customer ignored 3 reminders (they get 2 days to react to each one). More than 25 days overdue, or when the debt collector could not recover it all, you can take it to court: the judge orders the customer to pay, and you agree how much they pay per week.</p></div>
     <div class="panel"><h2>Bills</h2>${table(['Bill', 'From', 'For', 'Amount', 'Due', ''], sortBy(bills, (b) => b.due).map((b) => tr([b.id, esc(b.supplier), esc(b.po || ''), { r: money(b.amount) }, S.day > b.due ? `<b class="t-red">${esc(fmtDay(b.due))}</b>` : esc(fmtDay(b.due)), `<button class="btn sm" data-run="pay ${b.id}">Pay</button>`])), { empty: 'No unpaid bills.' })}</div></div>
     ${cases.length ? `<div class="panel"><h2>Court cases</h2>${table(['Invoice', 'Customer', 'Owed', 'Paid', 'Per week', 'Next', 'Status', ''], cases.map((i) => { const k = i.court;
