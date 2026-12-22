@@ -710,6 +710,71 @@ class DebtCollection(unittest.TestCase):
         self.assertEqual(inv["status"], "paid")
         self.assertAlmostEqual(k["paid"], k["total"], places=2)
 
+    def test_seize_and_sell_goods(self):
+        from cyc import commands_court as cc
+        g, pid, comp, inv = self._unpaid(seed=12)
+        g.s["day"] = inv["due"] + 30
+        run(g, pid, "court %s" % inv["id"])
+        k = inv["court"]
+        k["settles"] = False
+        while k["status"] == "filed":
+            run(g, pid, "end")
+        run(g, pid, "court %s accept" % inv["id"])
+        self.assertIn("only have goods seized", run(g, pid, "court %s seize" % inv["id"]))
+        k["miss_chance"] = 1.0
+        for _ in range(20):
+            if k["status"] == "default":
+                break
+            run(g, pid, "end")
+        self.assertEqual(k["status"], "default")
+        cash = comp["cash"]
+        out = run(g, pid, "court %s seize" % inv["id"])
+        self.assertIn("Average price", out)
+        self.assertEqual(k["status"], "seizure")
+        self.assertAlmostEqual(comp["cash"], cash - cc.SEIZE_FEE, places=2)
+        self.assertGreaterEqual(len(k["goods"]), 2)
+        self.assertTrue(all(x["kind"] in cc.GOODS for x in k["goods"]))
+        # every sale lands between 10% below and 10% above the average (cash exactly)
+        owed = k["total"] - k["paid"]
+        first = k["goods"][0]
+        before = comp["cash"]
+        run(g, pid, "court %s sell %d" % (inv["id"], first["n"]))
+        if first["kind"] == "cash":
+            self.assertEqual(first["sold"], first["avg"])
+        else:
+            self.assertTrue(first["avg"] * 0.9 - 0.01 <= first["sold"] <= first["avg"] * 1.1 + 0.01)
+        self.assertAlmostEqual(comp["cash"] - before, min(first["sold"], owed), places=2)
+        self.assertIn("No unsold item", run(g, pid, "court %s sell %d" % (inv["id"], first["n"])))
+        if k["status"] == "seizure":
+            run(g, pid, "court %s sell all" % inv["id"])
+        self.assertIn(k["status"], ("done", "plan"), "paid off, or back to the payment plan")
+        if k["status"] == "plan":
+            self.assertEqual(k["missed"], 0)
+        else:
+            self.assertEqual(inv["status"], "paid")
+        # the goods table catalogue covers everything that was asked for
+        self.assertEqual(set(cc.GOODS), {"vehicle", "stock", "coffee", "cash", "valuables", "tv", "stereo"})
+
+    def test_court_stop_seizure_and_bailiff_after_waiting(self):
+        g, pid, comp, inv = self._unpaid(seed=13)
+        g.s["day"] = inv["due"] + 30
+        run(g, pid, "court %s" % inv["id"])
+        k = inv["court"]
+        k["settles"] = False
+        while k["status"] == "filed":
+            run(g, pid, "end")
+        run(g, pid, "court %s accept" % inv["id"])
+        k["missed"] = 1
+        run(g, pid, "court %s seize" % inv["id"])
+        self.assertIn("go back", run(g, pid, "court %s stop" % inv["id"]))
+        self.assertEqual(k["status"], "plan")
+        k["miss_chance"] = 1.0
+        for _ in range(60):
+            if k["status"] == "done":
+                break
+            run(g, pid, "end")
+        self.assertEqual(k["status"], "done", "the bailiff acts when you do not choose")
+
     def test_court_judge_and_bailiff(self):
         g, pid, comp, inv = self._unpaid(seed=8)
         g.s["day"] = inv["due"] + 30

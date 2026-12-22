@@ -3,7 +3,9 @@ its due date (also after the debt collector could not recover it all) you can
 start a court case. The judge rules that the customer has to pay the claim plus
 the court fee and the statutory interest, and you discuss with the customer
 how much they pay per week. If you cannot agree, the judge decides. Missed
-payments are followed up; after two missed weeks a bailiff collects the rest."""
+payments are followed up. When the customer keeps missing payments you can
+have their goods seized and pick and sell them yourself (each sells for 10%
+below to 10% above its average price), or let the bailiff collect the rest."""
 import math
 import random
 
@@ -19,6 +21,20 @@ MAX_ROUNDS = 3              # counter offers the customer makes before it is up 
 JUDGE_FEE = 50.0            # when the judge has to set the weekly amount
 BAILIFF_SHARE = 0.15        # of what the bailiff collects
 OPEN = ("sent", "partly paid", "written off")
+SEIZE_FEE = 95.0            # the bailiff's visit to list the customer's goods
+DEFAULT_WAIT = 10           # days you have to choose after two missed payments, then the bailiff acts
+
+# what a bailiff can find: kind -> (chance business, chance consumer, [names business], [names consumer], (low, high) average price)
+GOODS = {
+    "vehicle":   (0.85, 0.6, ["Company van", "Delivery van", "Pickup truck", "Company car"], ["Family car", "Hatchback", "Motorbike", "Scooter"], (1500, 16000)),
+    "stock":     (0.85, 0.3, ["Warehouse stock", "Shop stock", "Stock of tools and parts", "Stock of building materials"], ["Tools and bikes in the garage"], (150, 4500)),
+    "coffee":    (0.75, 0.6, ["Office coffee machine", "Bean-to-cup coffee machine"], ["Espresso machine", "Coffee machine"], (60, 1400)),
+    "cash":      (0.8, 0.7, ["Cash box"], ["Cash in the house"], (20, 2500)),
+    "valuables": (0.35, 0.5, ["Painting in the office", "Collection of watches"], ["Gold watch", "Jewellery", "Painting", "Coin collection"], (150, 4000)),
+    "tv":        (0.45, 0.85, ["Screen in the meeting room"], ["Large TV", "OLED TV", "Smart TV"], (120, 1600)),
+    "stereo":    (0.3, 0.6, ["Sound system"], ["Stereo set", "Hi-fi system", "Speaker set"], (80, 1100)),
+}
+GOOD_LABEL = {"vehicle": "Vehicle", "stock": "Stock", "coffee": "Coffee machine", "cash": "Cash", "valuables": "Valuables", "tv": "TV", "stereo": "Stereo"}
 
 
 def court_fee(claim):
@@ -114,16 +130,107 @@ def daily(g, comp, day):
             if random.random() < k.get("miss_chance", 0.06):
                 k["missed"] += 1
                 if k["missed"] >= 2:
-                    _bailiff(g, comp, inv, cu)
+                    k["status"] = "default"
+                    k["default_day"] = day
+                    _event(g, comp, inv, "PAYMENTS STOPPED", "red",
+                           "%s missed two payments and still owes %s. Have their goods seized and sell them yourself ('court %s seize', bailiff visit %s), "
+                           "or let the bailiff collect the rest ('court %s bailiff', %d%% fee). If you do nothing the bailiff acts on %s." % (
+                               cu["name"], money(k["total"] - k["paid"]), inv["id"], money(SEIZE_FEE), inv["id"], round(BAILIFF_SHARE * 100),
+                               fmt_day(day + DEFAULT_WAIT)))
                 else:
-                    _event(g, comp, inv, "MISSED PAYMENT", "yellow", "%s missed this week's payment of %s. If they miss another one, a bailiff collects the rest." % (
-                        cu["name"], money(k["weekly"])), mail=False)
+                    _event(g, comp, inv, "MISSED PAYMENT", "yellow", "%s missed this week's payment of %s. You can already have their goods seized and sell them ('court %s seize'); "
+                           "after another missed payment you have to choose." % (cu["name"], money(k["weekly"]), inv["id"]), mail=False)
                 continue
             k["missed"] = 0
             got = _pay(g, comp, inv, k["weekly"], "Court payment plan %s (%s)" % (inv["id"], cu["name"]))
             if k["status"] == "plan" and got:
                 g.company_event(comp, c("COURT PAYMENT", "green") + " %s from %s for %s (%s of %s paid)." % (
                     money(got), cu["name"], inv["id"], money(k["paid"]), money(k["total"])), minor=True)
+
+
+        elif k["status"] == "default" and day >= k.get("default_day", day) + DEFAULT_WAIT:
+            _bailiff(g, comp, inv, cu)
+
+
+def _find_goods(cu):
+    biz = cu.get("type") == "business"
+    goods = []
+    for kind, (pb, pc, nb, nc, (lo, hi)) in GOODS.items():
+        if random.random() >= (pb if biz else pc):
+            continue
+        n = random.randint(1, 2) if kind == "vehicle" and biz else 1
+        for _ in range(n):
+            name = random.choice(nb if biz else nc)
+            if kind == "vehicle":
+                lo2, hi2 = ((5000, 16000) if biz else (300, 1500) if name in ("Scooter", "Motorbike") else (1500, 9000))
+            elif kind == "stock" and not biz:
+                lo2, hi2 = 150, 900
+            elif kind == "cash" and not biz:
+                lo2, hi2 = 20, 600
+            else:
+                lo2, hi2 = lo, hi
+            avg = random.uniform(lo2, hi2)
+            avg = round(avg) if kind == "cash" else int(round(avg / 10.0) * 10)
+            goods.append({"kind": kind, "name": name, "avg": avg, "sold": None})
+    if len(goods) < 2:                       # there is always something
+        goods.append({"kind": "tv" if not biz else "coffee", "name": "TV" if not biz else "Coffee machine",
+                      "avg": random.choice((180, 250, 320, 400)), "sold": None})
+    goods.sort(key=lambda x: -x["avg"])
+    for n, x in enumerate(goods):
+        x["n"] = n + 1
+    return goods
+
+
+def _seize(g, comp, inv, cu):
+    k = inv["court"]
+    co.ledger(g, comp, -SEIZE_FEE, "%s visit, seizure %s" % (BAILIFF, inv["id"]), pl="cost")
+    k["goods"] = _find_goods(cu)
+    k["back_to"] = "plan"
+    k["status"] = "seizure"
+    k["seized"] = g.s["day"]
+    return k["goods"]
+
+
+def goods_text(inv):
+    k = inv["court"]
+    from .util import table
+    rows = [[x["n"], GOOD_LABEL[x["kind"]], x["name"], money(x["avg"]) if x["kind"] != "cash" else money(x["avg"]) + " (cash)",
+             ("sold for %s" % money(x["sold"])) if x["sold"] is not None else "-"] for x in k["goods"]]
+    return table(["#", "Kind", "Item", "Average price", "Sold"], rows)
+
+
+def _sell(g, comp, inv, cu, items):
+    k = inv["court"]
+    out = []
+    for x in items:
+        owed = round(k["total"] - k["paid"], 2)
+        if owed <= 0:
+            break
+        got = x["avg"] if x["kind"] == "cash" else round(x["avg"] * random.uniform(0.9, 1.1), 2)
+        x["sold"] = got
+        used = _pay(g, comp, inv, got, "Sold seized %s of %s (%s)" % (x["name"].lower(), cu["name"], inv["id"]))
+        extra = round(got - used, 2)
+        what = "collected" if x["kind"] == "cash" else "sold for"
+        out.append("%s %s %s (average %s)%s." % (x["name"], what, money(got), money(x["avg"]),
+                                                  "; %s more than they owed goes back to them" % money(extra) if extra > 0.004 else ""))
+    left = [x for x in k["goods"] if x["sold"] is None]
+    if k["status"] == "done":
+        out.append("Everything is paid now. %s gets the remaining goods back. The case is closed." % cu["name"])
+    elif not left:
+        out.append(_end_seizure(g, comp, inv, cu))
+    else:
+        out.append("Still owed: %s." % money(k["total"] - k["paid"]))
+    return "\n".join(out)
+
+
+def _end_seizure(g, comp, inv, cu):
+    k = inv["court"]
+    owed = round(k["total"] - k["paid"], 2)
+    k.update(status="plan", missed=0, next_pay=g.s["day"] + 7)
+    if not k.get("weekly"):
+        k["weekly"] = max(20.0, k.get("cap", 50))
+    return "The seizure is over; %s still owes %s and the payment plan of %s per week starts again on %s." % (
+        cu["name"], money(owed), money(k["weekly"]), fmt_day(k["next_pay"]))
 
 
 def _bailiff(g, comp, inv, cu):
@@ -152,11 +259,18 @@ def status_text(g, inv):
         return "Judgment: the customer has to pay %s. They offer %s per week ('court %s ask <amount>', 'court %s accept'%s)." % (
             money(k["total"]), money(k["offer"]), inv["id"], inv["id"], ", 'court %s judge'" % inv["id"] if k["rounds"] >= 1 else "")
     if k["status"] == "plan":
-        return "Payment plan: %s per week, %s of %s paid, next payment %s." % (money(k["weekly"]), money(k["paid"]), money(k["total"]), fmt_day(k["next_pay"]))
+        return "Payment plan: %s per week, %s of %s paid, next payment %s.%s" % (money(k["weekly"]), money(k["paid"]), money(k["total"]), fmt_day(k["next_pay"]),
+                                                                              (" They missed a payment: you can have their goods seized ('court %s seize')." % inv["id"]) if k.get("missed") else "")
+    if k["status"] == "default":
+        return "The customer stopped paying; %s still owed. Choose: 'court %s seize' (sell their goods yourself) or 'court %s bailiff'." % (
+            money(k["total"] - k["paid"]), inv["id"], inv["id"])
+    if k["status"] == "seizure":
+        return "Seized goods - %s still owed. Sell with 'court %s sell <#|all>', stop with 'court %s stop'.\n%s" % (
+            money(k["total"] - k["paid"]), inv["id"], inv["id"], goods_text(inv))
     return "Closed: %s of %s paid." % (money(k["paid"]), money(k["total"]))
 
 
-@cmd("Finance", "court <INV> | court <INV> ask <per week> | court <INV> accept | court <INV> judge", aliases=("sue",))
+@cmd("Finance", "court <INV> | court <INV> ask <per week> | accept | judge | seize | sell <#|all> | stop | bailiff", aliases=("sue",))
 def cmd_court(g, pid, comp, args, rest):
     """Take an unpaid invoice to court (more than 25 days overdue) and agree how much the customer pays per week."""
     need(args, "Usage: court <invoice>  |  court <invoice> ask <amount per week>  |  court <invoice> accept  |  court <invoice> judge")
@@ -221,7 +335,36 @@ def cmd_court(g, pid, comp, args, rest):
         co.ledger(g, comp, -JUDGE_FEE, "%s ruling payment plan %s" % (COURT, inv["id"]), pl="cost")
         _start_plan(g, comp, inv, weekly, "The judge decided:")
         return "The judge set the payment plan at %s per week (fee %s)." % (money(weekly), money(JUDGE_FEE))
-    need(False, "Unknown: use ask <amount>, accept or judge")
+    if sub in ("seize", "goods", "attach"):
+        if k["status"] == "seizure":
+            return status_text(g, inv)
+        need(k["status"] == "default" or (k["status"] == "plan" and k.get("missed")),
+             "You can only have goods seized when the customer does not keep to the payment plan. %s" % status_text(g, inv))
+        goods = _seize(g, comp, inv, cu)
+        _event(g, comp, inv, "SEIZURE", "yellow", "The bailiff listed %d item(s) at %s. Sell them yourself to get your money back." % (len(goods), cu["name"]), sender=BAILIFF)
+        return ("The bailiff (visit %s) seized these goods of %s. You see the average price; a sale brings 10%% less to 10%% more. %s still owed.\n%s\n"
+                "Sell: court %s sell <#> (or several: 1,3 / all). Stop: court %s stop.") % (
+            money(SEIZE_FEE), cu["name"], money(k["total"] - k["paid"]), goods_text(inv), inv["id"], inv["id"])
+    if sub == "sell":
+        need(k["status"] == "seizure", "Nothing is seized. %s" % status_text(g, inv))
+        need(len(args) > 2, "Usage: court %s sell <#|all>" % inv["id"])
+        left = [x for x in k["goods"] if x["sold"] is None]
+        need(left, "Everything is sold already.")
+        if args[2].lower() == "all":
+            pick = left
+        else:
+            nums = [int(n) for n in args[2].replace(";", ",").split(",") if n.strip().isdigit()]
+            pick = [x for x in left if x["n"] in nums]
+            need(pick, "No unsold item with that number. %s" % ", ".join("%d %s" % (x["n"], x["name"]) for x in left))
+        return _sell(g, comp, inv, cu, pick)
+    if sub in ("stop", "release"):
+        need(k["status"] == "seizure", "Nothing is seized.")
+        return "The unsold goods go back to %s. %s" % (cu["name"], _end_seizure(g, comp, inv, cu))
+    if sub == "bailiff":
+        need(k["status"] in ("default", "seizure"), "The bailiff only acts when the customer stopped paying.")
+        _bailiff(g, comp, inv, cu)
+        return status_text(g, inv)
+    need(False, "Unknown: use ask <amount>, accept, judge, seize, sell, stop or bailiff")
 
 
 @cmd("Finance", "courtcases", aliases=("cases",))

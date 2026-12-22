@@ -734,10 +734,14 @@ route(/^\/finance$/, () => {
       <p class="small muted">You can send the debt collector when an invoice is more than 7 days overdue and the customer ignored 3 reminders (they get 2 days to react to each one). More than 25 days overdue, or when the debt collector could not recover it all, you can take it to court: the judge orders the customer to pay, and you agree how much they pay per week.</p></div>
     <div class="panel"><h2>Bills</h2>${table(['Bill', 'From', 'For', 'Amount', 'Due', ''], sortBy(bills, (b) => b.due).map((b) => tr([b.id, esc(b.supplier), esc(b.po || ''), { r: money(b.amount) }, S.day > b.due ? `<b class="t-red">${esc(fmtDay(b.due))}</b>` : esc(fmtDay(b.due)), `<button class="btn sm" data-run="pay ${b.id}">Pay</button>`])), { empty: 'No unpaid bills.' })}</div></div>
     ${cases.length ? `<div class="panel"><h2>Court cases</h2>${table(['Invoice', 'Customer', 'Owed', 'Paid', 'Per week', 'Next', 'Status', ''], cases.map((i) => { const k = i.court;
-      const st = { filed: badge('scheduled', 'hearing ' + fmtDay(k.hearing)), judgment: badge('warning', 'judgment: agree payments'), plan: badge('active', 'payment plan'), done: badge(i.status === 'paid' ? 'paid' : 'warning', i.status === 'paid' ? 'paid off' : i.status) }[k.status] || badge(k.status);
+      const st = { filed: badge('scheduled', 'hearing ' + fmtDay(k.hearing)), judgment: badge('warning', 'judgment: agree payments'), plan: badge('active', 'payment plan'),
+        default: badge('cancelled', 'stopped paying'), seizure: badge('warning', 'goods seized'), done: badge(i.status === 'paid' ? 'paid' : 'warning', i.status === 'paid' ? 'paid off' : i.status) }[k.status] || badge(k.status);
       return tr([i.id, esc(cust(i.customer).name), { r: money(k.total) }, { r: money(k.paid) }, { r: k.weekly ? money(k.weekly) : k.status === 'judgment' ? `<span class="muted">offer ${money(k.offer)}</span>` : '-' },
         k.status === 'plan' ? esc(fmtDay(k.next_pay)) + (k.missed ? ' <span class="t-red small">missed ' + k.missed + '</span>' : '') : '-', st,
-        k.status === 'judgment' ? `<button class="btn sm primary" data-court="${i.id}">Discuss payments</button>` : '']); }))}</div>` : ''}
+        k.status === 'judgment' ? `<button class="btn sm primary" data-court="${i.id}">Discuss payments</button>`
+          : k.status === 'seizure' ? `<button class="btn sm primary" data-seized="${i.id}">Sell goods</button>`
+          : k.status === 'default' || (k.status === 'plan' && k.missed) ? `<button class="btn sm ${k.status === 'default' ? 'primary' : ''}" data-seize="${i.id}">Seize goods</button>${k.status === 'default' ? ` <button class="btn sm" data-run="court ${i.id} bailiff" data-confirm="Let the bailiff collect the rest? They keep 15%, and sometimes find nothing.">Bailiff</button>` : ''}` : '']); }))}
+      ${cases.some((i) => ['default', 'seizure'].includes(i.court.status) || (i.court.status === 'plan' && i.court.missed)) ? '<p class="small muted">A customer who does not keep to the court payment plan can have their goods seized: vehicles, stock, a coffee machine, cash, valuables, a TV or stereo. You see the average price of each item and pick what to sell; a sale brings between 10% below and 10% above that price. Whatever comes in above the debt goes back to the customer.</p>' : ''}</div>` : ''}
     <div class="panel"><h2>Transactions</h2>${table(['Date', 'Amount', 'Description'], c.ledger.slice().reverse().slice(0, 60).map((l) => tr([esc(fmtDay(l.day)), { r: `<span class="${l.amount < 0 ? 't-red' : 't-green'}">${money2(l.amount)}</span>` }, esc(l.text)])))}</div>`;
 });
 
@@ -758,6 +762,36 @@ function courtDialog(id, note = '') {
       { label: 'Ask', cls: 'primary', onClick: async (close, bg) => { const v = +$('#ctAsk', bg).value; if (!(v > 0)) return; close(); const r = await run(`court ${id} ask ${v}`, { show: 'none' }); if (r) courtDialog(id, plain(r.out)); } }] });
 }
 document.addEventListener('click', (e) => { const b = e.target.closest('[data-court]'); if (b) courtDialog(b.dataset.court); });
+document.addEventListener('click', (e) => { const b = e.target.closest('[data-seized]'); if (b) seizureDialog(b.dataset.seized); });
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-seize]'); if (!b) return;
+  const id = b.dataset.seize; const i = co().invoices[id];
+  if (!(await confirmBox(`Have the bailiff seize goods of ${cust(i.customer).name}? The visit costs €95. You then pick what to sell; each item brings 10% below to 10% above its average price.`, 'Seize goods', 'danger'))) return;
+  const r = await run(`court ${id} seize`, { show: 'none' });
+  if (r) seizureDialog(id);
+});
+
+/* Seized goods of a customer who stopped paying: pick what to sell. */
+const GOOD_ICON = { vehicle: '🚐', stock: '📦', coffee: '☕', cash: '💶', valuables: '💍', tv: '📺', stereo: '🔊' };
+const GOOD_KIND = { vehicle: 'Vehicle', stock: 'Stock', coffee: 'Coffee machine', cash: 'Cash', valuables: 'Valuables', tv: 'TV', stereo: 'Stereo' };
+function seizureDialog(id, note = '') {
+  const i = co().invoices[id]; const k = i && i.court;
+  if (!k || k.status !== 'seizure') { if (note) toast(note, 'ok'); return; }
+  const cu = cust(i.customer);
+  const owed = k.total - k.paid;
+  const left = k.goods.filter((x) => x.sold == null);
+  const avgLeft = left.reduce((a, x) => a + x.avg, 0);
+  const rows = k.goods.map((x) => tr([`${GOOD_ICON[x.kind] || ''} <b>${esc(x.name)}</b>`, esc(GOOD_KIND[x.kind] || x.kind),
+    { r: money(x.avg) }, { r: x.kind === 'cash' ? '<span class="muted small">the exact amount</span>' : `<span class="muted small">${money(x.avg * 0.9)} - ${money(x.avg * 1.1)}</span>` },
+    x.sold != null ? `<span class="t-green">${x.kind === 'cash' ? 'collected' : 'sold for'} ${money(x.sold)}</span>` : `<button class="btn sm primary" data-sell="${x.n}">${x.kind === 'cash' ? 'Collect' : 'Sell'}</button>`]));
+  const m = modal({ title: `Seized goods - ${cu.name} (${id})`, wide: true,
+    body: `${note ? `<div class="update-note">${esc(note).replace(/\n/g, '<br>')}</div>` : ''}
+      <p>Still owed: <b>${money(owed)}</b> of ${money(k.total)}. The unsold goods are worth about <b>${money(avgLeft)}</b> on average. A sale brings 10% below to 10% above the average price; anything above the debt goes back to the customer.</p>
+      ${table(['Item', 'Kind', 'Average price', 'You get', ''], rows)}`,
+    buttons: [{ label: 'Stop, give the rest back', onClick: async (close) => { close(); await run(`court ${id} stop`); } },
+      ...(left.length > 1 ? [{ label: 'Sell everything', cls: 'primary', onClick: async (close) => { close(); const r = await run(`court ${id} sell all`, { show: 'none' }); if (r) seizureDialog(id, plain(r.out)); } }] : [])] });
+  $$('[data-sell]', m.el).forEach((b) => { b.onclick = async () => { m.close(); const r = await run(`court ${id} sell ${b.dataset.sell}`, { show: 'none' }); if (r) seizureDialog(id, plain(r.out)); }; });
+}
 
 // ================================================================ BANK
 route(/^\/bank$/, () => {
