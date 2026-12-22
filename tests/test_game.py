@@ -1101,6 +1101,49 @@ class CatalogueSuppliersAndCombinedOrders(unittest.TestCase):
         self.assertGreater(len(set((r["job"], r["qty"]) for r in reqs)), len(set(r["job"] for r in reqs)))
 
 
+class SupplierRenegotiation(unittest.TestCase):
+    def test_renegotiate_discount(self):
+        random.seed(17)
+        g = Game(mode="single")
+        pid = g.add_player("R")
+        g.connected = {pid}
+        g.create_company_for(pid, "Reneg BV", "electrical", "Brightwater")
+        comp = g.active(pid)
+        from cyc import contracts
+        sc = contracts.request_contract(g, comp, "techwholesale", 3)
+        contracts._answer_supplier(g, comp, sc)
+        self.assertEqual(sc["status"], "active")
+        old_min = sc["min_spend"]
+        # buy a lot, then ask for more: agreed straight away
+        comp["purchase_log"].append([g.s["day"], "techwholesale", 40000])
+        out = run(g, pid, "supplier renegotiate %s 8" % sc["id"])
+        self.assertIn("They answer by", out)
+        self.assertIn("wait for their answer", run(g, pid, "supplier renegotiate %s 9" % sc["id"]))
+        self.assertEqual(sc["discount"], 3, "the old discount stays until they answer")
+        while sc.get("reneg"):
+            run(g, pid, "end")
+        self.assertEqual(sc["discount"], 8)
+        self.assertGreater(sc["min_spend"], old_min)
+        # too much: a counter proposal you can accept
+        allowed, _ = contracts.allowed_discount(g, comp, "techwholesale")
+        run(g, pid, "supplier renegotiate techwholesale %s" % min(30, allowed * 1.4 + 1))
+        while sc["reneg"]["status"] == "requested":
+            run(g, pid, "end")
+        if sc.get("reneg"):
+            self.assertEqual(sc["reneg"]["status"], "countered")
+            counter = sc["reneg"]["counter"]
+            self.assertIn("now gives", run(g, pid, "supplier accept %s" % sc["id"]))
+            self.assertEqual(sc["discount"], counter)
+        # asking for less always works and lowers the minimum
+        before = sc["min_spend"]
+        run(g, pid, "supplier renegotiate %s 2" % sc["id"])
+        while sc.get("reneg"):
+            run(g, pid, "end")
+        self.assertEqual(sc["discount"], 2)
+        self.assertLess(sc["min_spend"], before)
+        self.assertIn("only renegotiate an active", run(g, pid, "supplier end %s" % sc["id"]) and run(g, pid, "supplier renegotiate %s 5" % sc["id"]))
+
+
 class GameWindow(unittest.TestCase):
     """The game window: a local web server that runs the same game commands."""
 

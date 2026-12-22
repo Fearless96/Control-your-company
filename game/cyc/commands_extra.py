@@ -128,10 +128,10 @@ def cmd_suppliers(g, pid, comp, args, rest):
         "\nNegotiate a discount: supplier contract <id> <discount %>"
 
 
-@cmd("Contracts & suppliers", "supplier contract|accept|end <id> ...")
+@cmd("Contracts & suppliers", "supplier contract|renegotiate|accept|decline|end <id> ...")
 def cmd_supplier(g, pid, comp, args, rest):
-    """Discount contracts: supplier contract <supplier> <discount%>; supplier accept <SC>; supplier end <SC>."""
-    need(len(args) >= 2, "Usage: supplier contract <supplier> <discount %> | supplier accept <SC> | supplier end <SC>")
+    """Discount contracts: supplier contract <supplier> <discount%>; supplier renegotiate <SC> <discount%>; supplier accept|decline|end <SC>."""
+    need(len(args) >= 2, "Usage: supplier contract <supplier> <discount %> | supplier renegotiate <SC> <discount %> | supplier accept <SC> | supplier end <SC>")
     sub = args[0].lower()
     if sub == "contract":
         need(len(args) >= 3, "Usage: supplier contract <supplier> <discount %>")
@@ -149,8 +149,37 @@ def cmd_supplier(g, pid, comp, args, rest):
         co.sent(g, comp, data.SUPPLIERS[sup]["name"], "Contract request %s" % sc["id"], "We would like a framework contract with %.1f%% discount." % disc)
         return "Request %s sent to %s for %.1f%% discount. They answer by %s. Expect a minimum monthly purchase of about %s." % (
             sc["id"], data.SUPPLIERS[sup]["name"], disc, fmt_day(sc["respond"]), money(contracts.min_spend_for(sup, disc)))
+    if sub in ("renegotiate", "reneg", "rediscount"):
+        need(len(args) >= 3, "Usage: supplier renegotiate <SC|supplier> <discount %>")
+        sc = comp["supplier_contracts"].get(args[1].upper())
+        if not sc:
+            sup = contracts.supplier_key(args[1])
+            sc = contracts.active_supplier_contract(comp, sup) if sup else None
+        need(sc, "No supplier contract %s" % args[1])
+        s = data.SUPPLIERS[sc["supplier"]]
+        need(sc["status"] == "active", "You can only renegotiate an active contract (this one is %s)" % sc["status"])
+        need(not sc.get("reneg"), "You already asked %s for a new discount; wait for their answer" % s["name"])
+        try:
+            disc = float(args[2].rstrip("%"))
+        except ValueError:
+            raise GameError("Discount must be a number, e.g. 7.5")
+        need(0.5 <= disc <= 30, "Ask for a discount between 0.5 and 30%")
+        need(abs(disc - sc["discount"]) >= 0.25, "You already have %.1f%%" % sc["discount"])
+        r = contracts.request_renegotiation(g, comp, sc, disc)
+        co.sent(g, comp, s["name"], "New discount for contract %s" % sc["id"],
+                "We would like to change the discount in our contract from %.1f%% to %.1f%%." % (sc["discount"], disc))
+        return "Asked %s to change the discount from %.1f%% to %.1f%% (minimum would be about %s per month). They answer by %s; until then %.1f%% stays." % (
+            s["name"], sc["discount"], disc, money(contracts.min_spend_for(sc["supplier"], disc)), fmt_day(r["respond"]), sc["discount"])
     sc = find(comp["supplier_contracts"], args[1], "supplier contract")
     s = data.SUPPLIERS[sc["supplier"]]
+    r = sc.get("reneg")
+    if sub == "accept" and r and r["status"] == "countered":
+        contracts._set_discount(sc, r["counter"])
+        sc.pop("reneg")
+        return "Contract %s with %s now gives %.1f%% discount, minimum %s per month." % (sc["id"], s["name"], sc["discount"], money(sc["min_spend"]))
+    if sub == "decline" and r and r["status"] == "countered":
+        sc.pop("reneg")
+        return "You keep your current %.1f%% with %s." % (sc["discount"], s["name"])
     if sub == "accept":
         need(sc["status"] == "countered", "No counter proposal on %s" % sc["id"])
         sc["discount"] = sc["counter"]

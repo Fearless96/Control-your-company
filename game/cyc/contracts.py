@@ -185,12 +185,63 @@ def min_spend_for(sup, disc):
     return int(disc * data.SUPPLIERS[sup]["scale"] / 75.0 / 10) * 10
 
 
+def allowed_discount(g, comp, sup):
+    """The best discount a supplier gives you now: more when you buy more and have a good name."""
+    s = data.SUPPLIERS[sup]
+    vol = spend(comp, sup, 90, g.s["day"])
+    allowed = s["max_disc"] * min(1.0, 0.35 + vol / float(s["scale"])) * (0.8 + comp["reputation"] / 250.0)
+    return min(s["max_disc"], round(allowed * 2) / 2.0), vol
+
+
+def request_renegotiation(g, comp, sc, disc):
+    sc["reneg"] = {"discount": disc, "status": "requested", "asked": g.s["day"],
+                   "respond": add_workdays(g.s["day"], random.randint(1, 3)), "counter": None}
+    return sc["reneg"]
+
+
+def _set_discount(sc, disc):
+    sc["discount"] = disc
+    sc["min_spend"] = min_spend_for(sc["supplier"], disc)
+    sc["shortfalls"] = 0
+
+
+def _answer_renegotiation(g, comp, sc):
+    from . import company as co
+    s = data.SUPPLIERS[sc["supplier"]]
+    r = sc["reneg"]
+    allowed, vol = allowed_discount(g, comp, sc["supplier"])
+    subj = "Re: new discount for contract %s" % sc["id"]
+    if r["discount"] <= sc["discount"]:          # asking for less is always fine: a lower minimum
+        _set_discount(sc, r["discount"])
+        sc.pop("reneg")
+        co.mail(g, comp, s["name"], subj, "Fine: from now on %.1f%% discount with a minimum purchase of %s per month." % (sc["discount"], money(sc["min_spend"])))
+        return "agreed at %.1f%% (minimum now %s per month)" % (sc["discount"], money(sc["min_spend"]))
+    if co.credit_hold(g, comp) or sc.get("shortfalls"):
+        sc.pop("reneg")
+        why = "you have overdue bills" if co.credit_hold(g, comp) else "you did not reach the agreed minimum last month"
+        co.mail(g, comp, s["name"], subj, "We will not raise your discount while %s. Your %.1f%% stays." % (why, sc["discount"]))
+        return "refused (%s); %.1f%% stays" % (why, sc["discount"])
+    if r["discount"] <= allowed:
+        _set_discount(sc, r["discount"])
+        sc.pop("reneg")
+        co.mail(g, comp, s["name"], subj, "Agreed: %.1f%% discount from now on, with a minimum purchase of %s per month." % (sc["discount"], money(sc["min_spend"])))
+        return "agreed at %.1f%% (minimum now %s per month)" % (sc["discount"], money(sc["min_spend"]))
+    if allowed > sc["discount"]:
+        r["status"] = "countered"
+        r["counter"] = allowed
+        co.mail(g, comp, s["name"], subj, "%.1f%% is too much. Based on what you buy from us (%s in the last 90 days) we can go to %.1f%% "
+                "with a minimum of %s per month. (supplier accept %s / supplier decline %s)" % (
+                    r["discount"], money(vol), allowed, money(min_spend_for(sc["supplier"], allowed)), sc["id"], sc["id"]))
+        return "counter proposal %.1f%%" % allowed
+    sc.pop("reneg")
+    co.mail(g, comp, s["name"], subj, "Sorry, we cannot give more than your current %.1f%%. Buy more from us first (%s in the last 90 days)." % (sc["discount"], money(vol)))
+    return "refused; %.1f%% stays" % sc["discount"]
+
+
 def _answer_supplier(g, comp, sc):
     from . import company as co
     s = data.SUPPLIERS[sc["supplier"]]
-    vol = spend(comp, sc["supplier"], 90, g.s["day"])
-    allowed = s["max_disc"] * min(1.0, 0.35 + vol / float(s["scale"])) * (0.8 + comp["reputation"] / 250.0)
-    allowed = min(s["max_disc"], round(allowed * 2) / 2.0)
+    allowed, vol = allowed_discount(g, comp, sc["supplier"])
     if co.credit_hold(g, comp):
         sc["status"] = "refused"
         co.mail(g, comp, s["name"], "Re: contract request %s" % sc["id"], "We do not sign contracts with customers who have overdue bills.")
@@ -223,6 +274,11 @@ def supplier_daily(g, comp, day):
         if sc["status"] == "requested" and day >= sc["respond"]:
             g.company_event(comp, "SUPPLIER CONTRACT %s with %s: %s." % (sc["id"], s["name"], _answer_supplier(g, comp, sc)))
             continue
+        r = sc.get("reneg")
+        if r and sc["status"] != "active":
+            sc.pop("reneg")
+        elif r and r["status"] == "requested" and day >= r["respond"]:
+            g.company_event(comp, "NEW DISCOUNT %s with %s: %s." % (sc["id"], s["name"], _answer_renegotiation(g, comp, sc)))
         if sc["status"] == "terminating" and day >= sc["end"]:
             sc["status"] = "ended"
             g.company_event(comp, "Supplier contract %s with %s has ended." % (sc["id"], s["name"]))
