@@ -3,7 +3,7 @@ public tenders. Everything here is public information that all players see."""
 import random
 
 from . import data
-from .util import add_workdays, fmt_day, money, business_name, person_name, c
+from .util import add_workdays, date_of, fmt_day, money, business_name, person_name, c
 
 CAT_CODES = {k: data.CAT_CODE.get(k) or ("".join(p[0] for p in k.split("_")).upper() if "_" in k else k[:2].upper())
              for k in data.CATEGORIES}
@@ -148,6 +148,49 @@ def distance(a, b):
     return max(5, int(((x1 - x2) ** 2 + (y1 - y2) ** 2) ** 0.5 * 1.25))
 
 
+# ------------------------------------------------------------------ announcements
+def notice_day(day):
+    """The same date NOTICE_MONTHS calendar months later (or the last day of that month)."""
+    import calendar
+    import datetime
+    d = date_of(day)
+    m = d.month - 1 + data.NOTICE_MONTHS
+    y, m = d.year + m // 12, m % 12 + 1
+    target = datetime.date(y, m, min(d.day, calendar.monthrange(y, m)[1]))
+    return day + (target - d).days
+
+
+def upcoming_regs(g):
+    """Announced regulations that are not in force yet: [(rid, starts)]."""
+    return sorted(((rid, r["starts"]) for rid, r in g.s["world"]["regs"].items() if not r["active"] and r.get("starts") is not None),
+                  key=lambda x: x[1])
+
+
+def _activate(g, r, reg, day, announced=None):
+    r["active"] = True
+    r["since"] = day
+    r["until"] = day + random.randint(*reg["dur"])
+    g.news(c("NEW REGULATION", "yellow", "b") + " %s: %s%s" % (
+        reg["name"], reg["on"], " (announced %s)" % fmt_day(announced) if announced is not None else ""), important=True)
+
+
+def _notice_mail(g, reg, starts, left):
+    from . import company as co
+    subject = ("New regulation from %s: %s" if left > 30 else "Reminder: %s - %s") % (fmt_day(starts), reg["name"])
+    for comp in g.s["companies"].values():
+        if comp.get("bankrupt"):
+            continue
+        body = "The government of %s announces: %s\n\nIt comes into force on %s (in %d days).\n\nWhat you can do now: %s" % (
+            data.COUNTRY, reg["on"], fmt_day(starts), left, reg.get("prepare", "-"))
+        if reg.get("lez"):
+            combustion = [v["id"] for v in comp["vehicles"].values() if not data.VEHICLES[v["type"]].get("electric")]
+            if combustion:
+                body += "\n\nYour vans that are not electric: %s. Zero-emission cities: %s." % (
+                    ", ".join(combustion), ", ".join(data.LEZ_CITIES))
+        co.mail(g, comp, "Government of %s" % data.COUNTRY, subject, body)
+        g.company_event(comp, c("REGULATION", "yellow") + " %s from %s (in %d days). %s" % (reg["name"], fmt_day(starts), left, reg.get("prepare", "")))
+
+
 # ------------------------------------------------------------------ daily tick
 def world_day(g, day):
     w = g.s["world"]
@@ -158,11 +201,25 @@ def world_day(g, day):
             r["active"] = False
             r["until"] = None
             g.news(c("REGULATION REVERTED", "yellow", "b") + " %s: %s" % (reg["name"], reg["off"]), important=True)
+        elif not r["active"] and r.get("starts") is not None:
+            left = r["starts"] - day
+            if left <= 0:
+                announced = r.pop("announced", None)
+                r.pop("starts")
+                _activate(g, r, reg, day, announced)
+            elif left in (30, 7):
+                g.news(c("REGULATION REMINDER", "yellow", "b") + " %s comes into force in %d days (%s). %s" % (
+                    reg["name"], left, fmt_day(r["starts"]), reg.get("prepare", "")), important=True)
+                _notice_mail(g, reg, r["starts"], left)
         elif not r["active"] and day > 15 and random.random() < reg["chance"]:
-            r["active"] = True
-            r["since"] = day
-            r["until"] = day + random.randint(*reg["dur"])
-            g.news(c("NEW REGULATION", "yellow", "b") + " %s: %s" % (reg["name"], reg["on"]), important=True)
+            if reg.get("notice"):
+                r["announced"] = day
+                r["starts"] = notice_day(day)
+                g.news(c("REGULATION ANNOUNCED", "yellow", "b") + " From %s: %s %s" % (
+                    fmt_day(r["starts"]), reg["on"], reg.get("prepare", "")), important=True)
+                _notice_mail(g, reg, r["starts"], r["starts"] - day)
+            else:
+                _activate(g, r, reg, day)
 
     # product lifecycle: new generations come out, old ones are discontinued
     for m in list(w["products"].values()):

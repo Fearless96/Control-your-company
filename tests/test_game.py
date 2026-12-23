@@ -1181,6 +1181,52 @@ class PayOnDelivery(unittest.TestCase):
         self.assertEqual(len(paid_lines()), 2)
 
 
+class RegulationNotice(unittest.TestCase):
+    def test_big_regulation_announced_two_months_ahead(self):
+        random.seed(5)
+        g = Game(mode="single")
+        pid = g.add_player("N")
+        g.connected = {pid}
+        g.create_company_for(pid, "Notice BV", "electrical", "Brightwater")
+        comp = g.active(pid)
+        from cyc import data, world
+        from cyc.util import date_of
+        regs = g.s["world"]["regs"]
+        saved = {k: v["chance"] for k, v in data.REGULATIONS.items()}
+        try:
+            for k in data.REGULATIONS:
+                data.REGULATIONS[k]["chance"] = 1.0 if k == "lez" else 0.0
+            g.s["day"] = max(g.s["day"], 20)
+            day0 = g.s["day"]
+            world.world_day(g, day0)
+            r = regs["lez"]
+            self.assertFalse(r["active"], "not in force yet, only announced")
+            d0, d1 = date_of(day0), date_of(r["starts"])
+            self.assertEqual((d1.year * 12 + d1.month) - (d0.year * 12 + d0.month), 2, "two months notice")
+            self.assertIn("lez", [x[0] for x in world.upcoming_regs(g)])
+            self.assertTrue(any("New regulation" in m["subject"] for m in comp["inbox"]))
+            self.assertTrue(any("ANNOUNCED" in n["text"] for n in g.s["world"]["news"]))
+            self.assertIn("Announced", run(g, pid, "regs"))
+            self.assertFalse(world.lez_active(g))
+            for d in range(day0 + 1, r["starts"]):
+                world.world_day(g, d)
+                self.assertFalse(r["active"])
+            self.assertTrue(any("Reminder" in m["subject"] for m in comp["inbox"]), "reminders 30 and 7 days before")
+            start = r["starts"]
+            world.world_day(g, start)
+            self.assertTrue(r["active"])
+            self.assertTrue(world.lez_active(g))
+            self.assertEqual(world.upcoming_regs(g), [])
+            # small changes such as subsidies still start straight away
+            data.REGULATIONS["lez"]["chance"] = 0.0
+            data.REGULATIONS["solar_subsidy"]["chance"] = 1.0
+            world.world_day(g, start + 1)
+            self.assertTrue(regs["solar_subsidy"]["active"])
+        finally:
+            for k, v in saved.items():
+                data.REGULATIONS[k]["chance"] = v
+
+
 class GameWindow(unittest.TestCase):
     """The game window: a local web server that runs the same game commands."""
 

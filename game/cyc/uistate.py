@@ -22,7 +22,7 @@ def static_data():
         "version": VERSION, "country": data.COUNTRY,
         "fields": data.FIELDS, "root_fields": data.ROOT_FIELDS, "jobs": data.JOBS, "tools": _tools(),
         "vehicles": data.VEHICLES, "categories": data.CATEGORIES, "courses": data.COURSES,
-        "regulations": {k: {"name": v["name"], "on": v["on"]} for k, v in data.REGULATIONS.items()},
+        "regulations": {k: {"name": v["name"], "on": v["on"], "prepare": v.get("prepare", "")} for k, v in data.REGULATIONS.items()},
         "suppliers": {k: {"name": v["name"], "sells": v["sells"], "fields": v.get("fields"), "lead": v["lead"],
                           "stock_days": data.SUPPLY.get(k, {}).get("stock_days")} for k, v in data.SUPPLIERS.items()},
         "cities": data.CITIES, "city_size": data.CITY_SIZE, "lez": data.LEZ_CITIES, "default_city": data.DEFAULT_CITY,

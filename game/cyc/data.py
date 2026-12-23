@@ -155,11 +155,15 @@ CATEGORIES = {
 #   tool       {"roof"|"fgas"|field: extra tool required}
 #   wage       multiplier on wages, vehicle  multiplier on vehicle costs
 #   product    multiplier on product prices, lez  low-emission zones active
+#   notice     big changes are announced NOTICE_MONTHS before they come into force
+#   prepare    what a company can do before it starts
+NOTICE_MONTHS = 2
 REGULATIONS = {
     "gas_boiler_ban": {"name": "Ban on new gas boilers",
                        "on": "The government bans installing new gas boilers. Heat pump demand soars.",
                        "off": "The gas boiler ban is reverted after a court ruling.",
-                       "ban": ["hvac_boiler"], "demand": {"heatpump": 2.2, "hvac": 0.8}, "chance": 0.004, "dur": (120, 400)},
+                       "ban": ["hvac_boiler"], "demand": {"heatpump": 2.2, "hvac": 0.8}, "notice": True, "prepare": 'Finish or refuse gas boiler jobs before then; train staff and get ready for heat pump work.',
+                       "chance": 0.004, "dur": (120, 400)},
     "solar_subsidy":  {"name": "Solar investment subsidy",
                        "on": "A new solar subsidy pays homeowners back part of their PV system.",
                        "off": "The solar subsidy budget is exhausted and the scheme is closed.",
@@ -167,24 +171,29 @@ REGULATIONS = {
     "net_metering_end": {"name": "Net metering abolished",
                          "on": "Net metering for solar ends. Storing your own power becomes attractive.",
                          "off": "Parliament reinstates net metering for small producers.",
-                         "demand": {"solar": 0.6, "battery": 1.9}, "chance": 0.003, "dur": (150, 500)},
+                         "demand": {"solar": 0.6, "battery": 1.9}, "notice": True, "prepare": 'Expect fewer solar requests and many more home battery requests.',
+                       "chance": 0.003, "dur": (150, 500)},
     "fgas_rule":      {"name": "Strict F-gas regulation",
                        "on": "New F-gas rules: refrigerant work needs an F-gas certified technician and a recovery unit.",
                        "off": "The strict F-gas rules are relaxed again.",
                        "cert": {"hvac": "cert_fgas", "heatpump": "cert_fgas"}, "tool": {"fgas": "refrigerant_recovery"},
+                       "notice": True, "prepare": 'Get an F-gas certificate for your HVAC and heat pump technicians and buy or rent a refrigerant recovery unit.',
                        "chance": 0.004, "dur": (200, 600)},
     "height_safety":  {"name": "Working-at-height decree",
                        "on": "Roof work now requires scaffolding and a working-at-height certificate.",
                        "off": "The working-at-height decree is withdrawn for small jobs.",
-                       "cert": {"roof": "cert_height"}, "tool": {"roof": "scaffolding"}, "chance": 0.004, "dur": (150, 500)},
+                       "cert": {"roof": "cert_height"}, "tool": {"roof": "scaffolding"}, "notice": True, "prepare": 'Roof work will need scaffolding and a working-at-height certificate: train your crew and buy or rent scaffolding.',
+                       "chance": 0.004, "dur": (150, 500)},
     "min_wage":       {"name": "Minimum wage increase",
                        "on": "Wages rise 6% after a new collective labour agreement.",
                        "off": "The temporary wage supplement ends.",
-                       "wage": 1.06, "chance": 0.003, "dur": (200, 700)},
+                       "wage": 1.06, "notice": True, "prepare": 'Wages go up 6%: take that into account in your quotes and contracts.',
+                       "chance": 0.003, "dur": (200, 700)},
     "fuel_tax":       {"name": "Fuel tax increase",
                        "on": "Fuel tax goes up. Running combustion vans costs 30% more.",
                        "off": "The fuel tax increase is reverted.",
-                       "vehicle": 1.3, "chance": 0.004, "dur": (90, 300)},
+                       "vehicle": 1.3, "notice": True, "prepare": 'Combustion vans will cost 30% more to run; consider electric vans.',
+                       "chance": 0.004, "dur": (90, 300)},
     "ev_grant":       {"name": "EV charging grant",
                        "on": "A national grant pays for home and business EV chargers.",
                        "off": "The EV charging grant ends.",
@@ -192,7 +201,8 @@ REGULATIONS = {
     "lez":            {"name": "Low-emission zones",
                        "on": "Big cities introduce zero-emission zones: only electric vans may enter.",
                        "off": "Zero-emission zones are postponed.",
-                       "lez": True, "chance": 0.003, "dur": (200, 800)},
+                       "lez": True, "notice": True, "prepare": 'Replace your combustion vans or buy or rent electric ones for work in Port Avelin, Merrowfield, Brightwater and Stonebridge.',
+                       "chance": 0.003, "dur": (200, 800)},
     "smart_meter":    {"name": "Smart meter rollout",
                        "on": "A national smart meter rollout boosts smart building and electrical work.",
                        "off": "The smart meter rollout is finished.",
@@ -204,7 +214,8 @@ REGULATIONS = {
     "cyber_act":      {"name": "Cyber security act for cameras",
                        "on": "Connected cameras must be installed by certified network technicians.",
                        "off": "The camera cyber security act is repealed.",
-                       "cert": {"security": "cert_networking"}, "demand": {"security": 1.2}, "chance": 0.003, "dur": (150, 500)},
+                       "cert": {"security": "cert_networking"}, "demand": {"security": 1.2}, "notice": True, "prepare": 'Connected cameras will need a network-certified technician: train your security crew.',
+                       "chance": 0.003, "dur": (150, 500)},
 }
 
 # --------------------------------------------------------------- geography

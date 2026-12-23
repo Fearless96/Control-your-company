@@ -2174,9 +2174,17 @@ def cmd_news(g, pid, comp, args, rest):
 def cmd_regs(g, pid, comp, args, rest):
     """Regulations currently in force."""
     act = world.active_regs(g)
+    soon = world.upcoming_regs(g)
+    out = []
+    if soon:
+        out.append(header("Announced (not in force yet)"))
+        for rid, starts in soon:
+            reg = data.REGULATIONS[rid]
+            out.append("%s from %s (in %d days)\n  %s\n  Prepare: %s" % (c(reg["name"], "b"), fmt_day(starts), starts - g.s["day"], reg["on"], reg.get("prepare", "-")))
     if not act:
-        return "No special regulations are in force right now."
-    out = [header("Regulations in force")]
+        out.append("No special regulations are in force right now.")
+        return "\n".join(out)
+    out.append(header("Regulations in force"))
     for rid in act:
         reg = data.REGULATIONS[rid]
         out.append("%s (since %s)\n  %s" % (c(reg["name"], "b"), fmt_day(g.s["world"]["regs"][rid]["since"]), reg["on"]))

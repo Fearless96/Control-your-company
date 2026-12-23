@@ -876,9 +876,11 @@ route(/^\/map(?:\/(.+))?$/, (city) => {
 // ================================================================ NEWS
 route(/^\/news$/, () => {
   const active = Object.entries(S.world.regs).filter(([, r]) => r.active);
+  const soon = Object.entries(S.world.regs).filter(([, r]) => !r.active && r.starts != null).sort((a, b) => a[1].starts - b[1].starts);
   const pc = page('News & regulations');
   pc.innerHTML = `<div class="grid2" style="grid-template-columns: 2fr 1fr"><div class="panel"><h2>News</h2><div class="feed" style="max-height:none">${S.world.news.slice().reverse().map((n) => `<div class="item news"><div class="when">${esc(fmtDay(n.day, true))}</div>${gt(n.text)}</div>`).join('')}</div></div>
-    <div><div class="panel"><h2>Regulations in force</h2>${active.length ? active.map(([k, r]) => `<div style="margin-bottom:10px"><b>${esc((ST.regulations[k] || {}).name || k)}</b>${r.until != null ? ` <span class="small muted">until about ${esc(fmtDay(r.until))}</span>` : ''}<div class="small muted">${esc((ST.regulations[k] || {}).on || '')}</div></div>`).join('') : '<div class="empty">No special regulations right now.</div>'}</div>
+    <div>${soon.length ? `<div class="panel" style="border-left:4px solid var(--warn, #f0b429)"><h2>Coming regulations</h2>${soon.map(([k, r]) => `<div style="margin-bottom:10px"><b>${esc((ST.regulations[k] || {}).name || k)}</b> ${badge('warning', 'from ' + fmtDay(r.starts))} <span class="small muted">in ${r.starts - S.day} days</span><div class="small muted">${esc((ST.regulations[k] || {}).on || '')}</div><div class="small"><b>Prepare:</b> ${esc((ST.regulations[k] || {}).prepare || '')}</div></div>`).join('')}</div>` : ''}
+    <div class="panel"><h2>Regulations in force</h2>${active.length ? active.map(([k, r]) => `<div style="margin-bottom:10px"><b>${esc((ST.regulations[k] || {}).name || k)}</b>${r.until != null ? ` <span class="small muted">until about ${esc(fmtDay(r.until))}</span>` : ''}<div class="small muted">${esc((ST.regulations[k] || {}).on || '')}</div></div>`).join('') : '<div class="empty">No special regulations right now.</div>'}</div>
     <div class="panel"><h2>Product lifecycle</h2><p class="small muted">Systems at end of life (discontinued soon):</p>${vals(S.world.products).filter((m) => m.status === 'eol').map((m) => `<div class="small">${esc(m.name)} - until ${esc(fmtDay(m.discontinue_day))}</div>`).join('') || '<div class="small muted">none</div>'}</div></div></div>`;
 });
 
