@@ -90,6 +90,7 @@ class Game:
         world.init_world(self)
         for comp in self.s["companies"].values():
             co.ensure(comp)
+            co.revoke_invalid_complaints(self, comp)
 
     # -------------------------------------------------------------- basics
     def new_id(self, prefix):
@@ -1228,9 +1229,12 @@ def _set_schedule(g, comp, w, d, h):
 def _date_complaint(g, comp, w, d):
     """A customer complains when you plan more than a month after the date they asked for. Returns the days too late."""
     late = days_too_late(d, co.wanted_day(w))
+    if not late and (w.get("date_complained") is not None or w.get("date_complaints")):
+        co.revoke_date_complaints(g, comp, w, new_day=d)     # moved back within the month: the complaint is taken back
     if late and w.get("date_complained") != d:
-        # more than a month after the date the customer asked for: they complain
+        # more than a month after the agreed start: they complain
         w["date_complained"] = d
+        w["date_complaints"] = w.get("date_complaints", 0) + 1
         w["sat_adjust"] = w.get("sat_adjust", 0) - 5
         cu = comp["customers"].get(w["customer"])
         if cu:

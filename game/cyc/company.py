@@ -243,6 +243,70 @@ def estimate_daily_hours(g, comp, wo, crew=None, day=None):
     return sum(max(0.5, HOURS_PER_DAY - travel) * productivity(e) for e in crew)
 
 
+COMPLAINT_SUBJECT = "Complaint about the date of "
+
+
+def revoke_date_complaints(g, comp, wo, quiet=False, new_day=None):
+    """Take back date complaints that are no longer valid: the planned (or actual) start is within a month
+    (31 days) of the agreed start. Gives back the satisfaction they cost. Returns how many were revoked."""
+    if wo["status"] == "cancelled":
+        return 0
+    done = wo["status"] == "done"
+    start = wo.get("started") if done else (new_day if new_day is not None else wo.get("scheduled"))
+    if start is not None and days_too_late(start, wanted_day(wo)):
+        return 0                                   # the current date is really too late: the complaint stands
+    mails = [m for m in comp["inbox"] if m.get("ref") == wo["id"] and m["subject"].startswith(COMPLAINT_SUBJECT)]
+    n = max(len(mails), wo.get("date_complaints", 0), 1 if wo.get("date_complained") is not None else 0)
+    refund = 0
+    if done and wo.get("satisfaction") is not None and start is not None:
+        # the old check compared with the first requested date: give back what that wrongly cost at completion
+        old = days_too_late(start, wo.get("desired")) if wo.get("desired") is not None else 0
+        refund = min(25, 5 + old // 2) if old and not wo.get("late_refunded") else 0
+    if not n and not refund:
+        return 0
+    for m in mails:
+        m["subject"] = "[Withdrawn] " + m["subject"]
+    wo.pop("date_complained", None)
+    wo["date_complaints"] = 0
+    give = 5 * n + refund
+    if done:
+        wo["late_refunded"] = True
+        if wo.get("satisfaction") is not None:
+            wo["satisfaction"] = min(100, wo["satisfaction"] + give)
+            comp["reputation"] = max(0, min(100, comp["reputation"] + give / 8.0))
+            cu = comp["customers"].get(wo["customer"])
+            if cu and cu.get("satisfaction") is not None:
+                cu["satisfaction"] = min(100, cu["satisfaction"] + give)
+    else:
+        wo["sat_adjust"] = min(0, wo.get("sat_adjust", 0) + 5 * n)
+    cu = comp["customers"].get(wo["customer"])
+    if cu and not quiet:
+        mail(g, comp, cu["name"], "Complaint withdrawn (%s)" % wo["id"],
+             "We looked again: %s is within a month of the agreed start (%s), which is fine for us. We withdraw our complaint about the date.\n\n%s" % (
+                 ("the start on %s" % fmt_day(start)) if start is not None else "the job is no longer planned on that date",
+                 fmt_day(wanted_day(wo)), cu["contact"]), ref=wo["id"])
+    return n or 1
+
+
+def revoke_invalid_complaints(g, comp):
+    """Once per saved game: take back the date complaints made by the old check (1.18.2 and earlier)."""
+    if comp.get("complaints_reviewed"):
+        return 0
+    comp["complaints_reviewed"] = 1
+    total, wos = 0, []
+    for wo in comp["workorders"].values():
+        k = revoke_date_complaints(g, comp, wo, quiet=True)
+        if k:
+            total += k
+            wos.append(wo["id"])
+    if total:
+        mail(g, comp, "Control your Company", "Date complaints withdrawn",
+             "The check for planning more than a month after the agreed start used the wrong date. %d complaint(s) about %s were not valid "
+             "and are withdrawn; the satisfaction they cost is given back." % (total, ", ".join(wos)))
+        g.company_event(comp, c("COMPLAINTS WITHDRAWN", "green") + " %d date complaint(s) were not valid and are withdrawn (%s)." % (total, ", ".join(wos)))
+    return total
+
+
 def wanted_day(wo):
     """The start date agreed with the customer: the promised start of the accepted quote, or the new date
     they asked for themselves later. Planning up to a month (31 days) after it is fine."""
@@ -790,6 +854,7 @@ def process_work(g, comp, day):
 def complete_workorder(g, comp, wo, crew, day):
     wo["status"] = "completed"
     wo["completed"] = day
+    wo["late_refunded"] = True       # judged with the agreed start date (nothing to give back later)
     if wo.get("contract"):
         wo["status"] = "closed"
         mc = comp["contracts"].get(wo["contract"])

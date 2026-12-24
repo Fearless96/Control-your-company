@@ -1497,6 +1497,46 @@ class PlanningAgainstAgreedDate(unittest.TestCase):
         self.assertTrue(any("Complaint" in m["subject"] for m in comp["inbox"][inbox:]))
 
 
+class RevokeInvalidComplaints(unittest.TestCase):
+    def test_old_complaints_are_withdrawn_on_load_and_when_moved_back(self):
+        import copy, datetime
+        from cyc.util import START_DATE
+        random.seed(52)
+        g = Game(mode="single")
+        pid = g.add_player("P")
+        g.connected = {pid}
+        g.create_company_for(pid, "Revoke BV", "electrical", "Brightwater")
+        comp = g.active(pid)
+        day = lambda y, m, d: (datetime.date(y, m, d) - START_DATE).days
+        g.s["day"] = day(2027, 9, 20)
+        req = next(iter(comp["requests"].values()))
+        req["desired"] = day(2027, 10, 4)
+        q = {"id": "QR", "request": req["id"], "price": 1500, "start": day(2027, 11, 1), "model": req["model"], "status": "pending", "rounds": 0}
+        comp["quotes"]["QR"] = q
+        wo = co.accept_quote(g, comp, q)
+        # what the old check did: planned 15 November, complaint against 4 October
+        wo["scheduled"], wo["hour"] = day(2027, 11, 15), 0
+        wo["date_complained"] = wo["scheduled"]
+        wo["sat_adjust"] = wo.get("sat_adjust", 0) - 5
+        co.mail(g, comp, "Customer", co.COMPLAINT_SUBJECT + wo["id"], "...", ref=wo["id"])
+        comp.pop("complaints_reviewed", None)
+        g2 = Game(copy.deepcopy(g.s))
+        w2 = g2.s["companies"][comp["id"]]["workorders"][wo["id"]]
+        c2 = g2.s["companies"][comp["id"]]
+        self.assertNotIn("date_complained", w2)
+        self.assertEqual(w2["sat_adjust"], 0)
+        self.assertTrue(any(m["subject"] == "[Withdrawn] " + co.COMPLAINT_SUBJECT + wo["id"] for m in c2["inbox"]))
+        self.assertTrue(any(m["subject"] == "Date complaints withdrawn" for m in c2["inbox"]))
+        Game(g2.s)       # only once per save
+        self.assertEqual(sum(m["subject"] == "Date complaints withdrawn" for m in c2["inbox"]), 1)
+        # a real complaint (33 days late) is taken back when the job is moved back within the month
+        run(g2, pid, "schedule %s 03-12-2027" % wo["id"])
+        self.assertEqual(w2["sat_adjust"], -5)
+        run(g2, pid, "schedule %s 26-11-2027" % wo["id"])
+        self.assertEqual(w2["sat_adjust"], 0)
+        self.assertTrue(any(m["subject"].startswith("Complaint withdrawn") for m in c2["inbox"]))
+
+
 class GameWindow(unittest.TestCase):
     """The game window: a local web server that runs the same game commands."""
 
