@@ -12,7 +12,7 @@ COMMANDS = {}
 ALIASES = {}
 CATEGORY_ORDER = ["Basics", "Mail & contacts", "Customers", "Requests & quotes", "Calculations", "Work orders & planning",
                   "Purchasing", "Staff & training", "Contracts & suppliers", "Technical fields", "Finance", "Bank & loans", "Taxes",
-                  "Group & acquisitions",
+                  "Workshop", "Group & acquisitions",
                   "World & multiplayer"]
 
 
@@ -1690,6 +1690,9 @@ def cmd_fire(g, pid, comp, args, rest):
     need(args, "Usage: fire <E> [now|cancel]")
     e = find(comp["employees"], args[0], "employee")
     opt = args[1].lower() if len(args) > 1 else ""
+    if e.get("temp"):
+        from . import commands_temp
+        return commands_temp.cmd_endtemp(g, pid, comp, [e["id"]], e["id"])
     if opt == "cancel":
         need(e.get("leaving") is not None and not e.get("resigned"), "%s is not under notice from you" % e["name"])
         e["leaving"] = None
@@ -1755,6 +1758,7 @@ def cmd_train(g, pid, comp, args, rest):
     e = find(comp["employees"], args[0], "employee")
     course = args[1].lower()
     need(course in data.COURSES, "Unknown course (see 'courses')")
+    need(not e.get("temp"), "%s is a temp from the agency; the agency trains its own people." % e["name"])
     info = data.COURSES[course]
     need(not e.get("training"), "%s is already booked on a course" % e["name"])
     need(course in ("skill", "office") or course not in e["certs"], "%s already has this certificate" % e["name"])
@@ -2259,3 +2263,6 @@ from . import commands_rental  # noqa: E402,F401  (renting vans and equipment fo
 from . import commands_collect  # noqa: E402,F401  (debt collection)
 from . import commands_court  # noqa: E402,F401  (court cases)
 from . import commands_customer  # noqa: E402,F401  (reschedule requests, payment calls, maintenance on hold)
+from . import commands_workshop  # noqa: E402,F401  (build your own systems and sell them wholesale)
+from . import commands_temp  # noqa: E402,F401  (temporary staff from an agency)
+from . import commands_valuation  # noqa: E402,F401  (valuations of companies for sale)

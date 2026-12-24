@@ -153,7 +153,7 @@ function modal({ title, body, wide, buttons = [], onOpen }) {
 }
 function showText(title, text) { return modal({ title, wide: true, body: `<pre class="gt">${gt(text)}</pre>`, buttons: [{ label: 'Close' }] }); }
 /* A small form; fields: [{name,label,type,value,options:[[v,l]],min,step,wide,help}] -> resolves with values or null */
-function form(title, fields, okLabel = 'OK', intro = '') {
+function form(title, fields, okLabel = 'OK', intro = '', opts = {}) {
   return new Promise((resolve) => {
     let done = false;
     const body = (intro ? `<p class="muted">${intro}</p>` : '') + '<div class="form-grid">' + fields.map((f) => {
@@ -166,6 +166,7 @@ function form(title, fields, okLabel = 'OK', intro = '') {
     }).join('') + '</div>';
     const m = modal({ title, body, buttons: [{ label: 'Cancel', onClick: (c) => { done = true; c(); resolve(null); } },
       { label: okLabel, cls: 'primary', onClick: (c, bg) => { const o = {}; $$('[name]', bg).forEach((el) => { o[el.name] = el.value; }); done = true; c(); resolve(o); } }] });
+    if (opts.onOpen) opts.onOpen(m.el);
     const obs = new MutationObserver(() => { if (!document.body.contains(m.el)) { obs.disconnect(); if (!done) resolve(null); } });
     obs.observe($('#modal-root'), { childList: true });
   });
@@ -289,7 +290,7 @@ const NAV = [
   { sec: 'Sales' }, { href: '#/requests', ico: '☎', label: 'Requests', badge: () => vals(co().requests).filter((r) => r.status === 'open').length, amber: true },
   { href: '#/calcs', ico: '∑', label: 'Calculations' }, { href: '#/quotes', ico: '❝', label: 'Quotes', badge: () => vals(co().quotes).filter((q) => ['countered', 'late'].includes(q.status)).length },
   { href: '#/customers', ico: '☺', label: 'Customers' },
-  { sec: 'Work' }, { href: '#/wo', ico: '🛠', label: 'Work orders' }, { href: '#/planning', ico: '▤', label: 'Planning board' }, { href: '#/purchasing', ico: '🛒', label: 'Purchasing' }, { href: '#/stock', ico: '▣', label: 'Stock room', badge: () => (co()._stock || []).filter((r) => r.short > 0).length, amber: true },
+  { sec: 'Work' }, { href: '#/wo', ico: '🛠', label: 'Work orders' }, { href: '#/planning', ico: '▤', label: 'Planning board' }, { href: '#/purchasing', ico: '🛒', label: 'Purchasing' }, { href: '#/stock', ico: '▣', label: 'Stock room', badge: () => (co()._stock || []).filter((r) => r.short > 0).length, amber: true }, { href: '#/workshop', ico: '⚙', label: 'Workshop' },
   { sec: 'Company' }, { href: '#/staff', ico: '👥', label: 'Staff' }, { href: '#/fields', ico: '⑂', label: 'Technical fields' }, { href: '#/assets', ico: '🚐', label: 'Vehicles & tools' }, { href: '#/contracts', ico: '✍', label: 'Contracts & suppliers' },
   { sec: 'Finance' }, { href: '#/finance', ico: '€', label: 'Finance' }, { href: '#/bank', ico: '🏦', label: 'Bank & loans' }, { href: '#/taxes', ico: '§', label: 'Taxes', badge: () => vals(co().tax.returns).filter((x) => x.status === 'open' && x.deadline <= S.day + 14).length },
   { sec: 'World' }, { href: '#/map', ico: '🗺', label: 'Map of Kaldoria' }, { href: '#/news', ico: '📰', label: 'News & regulations' }, { href: '#/market', ico: '🏢', label: 'Group & market' }, { href: '#/tenders', ico: '📋', label: 'Tenders' }, { href: '#/players', ico: '🏆', label: 'Players' },

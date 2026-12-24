@@ -299,7 +299,7 @@ def _eol_mail(g, m, day, reason="", reminder=False):
                     "REMINDER - end of life" if reminder else "Product termination notice",
                     m["name"], fmt_day(m["discontinue_day"]), days_left, (" because " + reason) if reason else "",
                     ("Recommended successor: %s [%s].\n" % (succ["name"], succ["id"])) if succ and succ["id"] != m["id"] else "",
-                    ("You have %d in stock.\n" % stock) if stock else "",
+                    ("You have %d in stock. Sell what you do not need: 'sellstock %s' (or Sell in the stock room).\n" % (stock, m["id"])) if stock else "",
                     ("Work orders that still need this product: %s\n" % ", ".join(open_wos)) if open_wos else ""))
         mail(g, comp, "%s product management (via TechWholesale BV)" % m["brand"],
              "%s: %s discontinued per %s" % ("Reminder" if reminder else "End of life notice", m["name"], fmt_day(m["discontinue_day"])), body)

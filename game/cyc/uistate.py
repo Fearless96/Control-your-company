@@ -118,6 +118,17 @@ def _company(g, pid, comp):
     out["_credit_hold"] = co.credit_hold(g, comp)
     from . import commands_stock
     out["_stock"] = commands_stock.overview(g, comp)
+    for r in out["_stock"]:
+        r["free"] = commands_stock.free_stock(comp, r["id"])
+    from . import commands_workshop as cw, commands_temp as ct, commands_valuation as cv
+    out["_workshop"] = {"designs": cw.overview(g, comp), "sales": cw.state(comp)["sales"][-40:],
+                        "can": [{"cat": k, "name": data.CATEGORIES[k]["name"], "market": cw.market_price(g, k), "hours": cw.unit_hours(g, k),
+                                 "dev": {q: cw.dev_cost(g, k, q) for q in cw.QUALITY}, "parts": {q: round(cw.market_price(g, k) * v[0], 2) for q, v in cw.QUALITY.items()}}
+                                for k in cw.can_design(comp)]}
+    out["_temp_pool"] = list(ct.pool(g, comp).values())
+    out["_agency"] = ct.AGENCY
+    out["_valuation_fees"] = {b["id"]: cv.fee(b["asking"]) for b in g.s["world"]["market"].values()}
+    out["_valuation_fees"].update({x["id"]: cv.fee(co.valuation(g, x)) for x in g.s["companies"].values() if x["owner"] != comp["owner"]})
     from . import commands_collect, commands_court
     invs = {}
     for iid, inv in comp["invoices"].items():

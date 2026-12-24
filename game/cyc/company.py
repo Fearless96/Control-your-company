@@ -95,8 +95,18 @@ def company_from_market(g, owner, biz):
     comp["tools"] = biz["tools"]
     comp["vehicles"] = biz["vehicles"]
     comp["reputation"] = biz["reputation"]
-    for _ in range(4):
+    from . import commands_valuation
+    h = commands_valuation.hidden(g, biz)
+    for _ in range(h["customers"]):
         random_customer(g, comp)
+    if h["debts"]:
+        # unpaid supplier bills the seller did not mention: they come with the company
+        bid = g.new_id("B")
+        comp["bills"][bid] = {"id": bid, "po": "-", "supplier": "Suppliers of %s (before the takeover)" % biz["name"],
+                              "amount": h["debts"], "due": g.s["day"] + 14, "status": "unpaid"}
+        mail(g, comp, "Accounts payable", "Unpaid bills from before the takeover",
+             "We found %s in unpaid supplier bills from before you bought %s. They are due on %s." % (
+                 money(h["debts"]), biz["name"], fmt_day(g.s["day"] + 14)))
     refresh_candidates(g, comp)
     return comp
 
@@ -210,14 +220,15 @@ def wage_mult(g):
 
 
 def monthly_costs(g, comp):
-    wages = sum(e["wage"] for e in comp["employees"].values() if e["status"] == "active") * wage_mult(g)
+    # temps are billed by their agency, not paid a wage
+    wages = sum(e["wage"] for e in comp["employees"].values() if e["status"] == "active" and not e.get("temp")) * wage_mult(g)
     vmult = world.reg_effect(g, "vehicle")
     veh = 0
     for v in comp["vehicles"].values():
         if v["status"] == "active" and not v.get("rental_until"):
             spec = data.VEHICLES[v["type"]]
             veh += spec["monthly"] * (1 if spec["electric"] else vmult)
-    rent = 800 + 120 * len(comp["employees"])
+    rent = 800 + 120 * sum(1 for e in comp["employees"].values() if not e.get("temp"))
     interest = sum(ln["principal"] * ln["rate"] / 1200.0 for ln in comp.get("bank", {}).get("loans", {}).values() if ln["status"] == "active")
     out = {"wages": round(wages), "vehicles": round(veh), "rent": rent, "interest": round(interest)}
     out["accountant"] = data.ACCOUNTANT_FEE if comp.get("tax", {}).get("accountant") else 0
@@ -264,7 +275,9 @@ def valuation(g, comp):
         if m:
             v += m["cost"] * q * 0.8
     v += sum(3000 + 2000 * e["skill"] + 500 * len(e["certs"]) for e in comp["employees"].values()
-             if e["status"] == "active")
+             if e["status"] == "active" and not e.get("temp"))
+    for d in comp.get("workshop", {}).get("designs", {}).values():
+        v += d["stock"] * d["parts"] + (d["dev_cost"] * 0.5 if d["status"] == "ready" else 0)
     v += comp["reputation"] * 900
     v += sum(data.FIELDS[f]["license"] for f in comp["fields"])
     v += sum(wo["price"] * 0.15 for wo in comp["workorders"].values() if wo["status"] in ("planning", "scheduled", "in_progress"))
@@ -889,6 +902,11 @@ def company_day(g, comp, day):
         process_work(g, comp, day)
     # rentals whose last day this was are collected now, after the day's work
     commands_rental.collect(g, comp, day)
+    # temps: count the booked day, weekly agency bill, bookings that end
+    from . import commands_temp, commands_workshop, commands_valuation
+    commands_temp.daily(g, comp, day)
+    commands_workshop.daily(g, comp, day)
+    commands_valuation.daily(g, comp, day)
     # stock room: automatic reordering
     if wd:
         from . import commands_stock
@@ -971,7 +989,7 @@ def company_day(g, comp, day):
     # morale and job market once a week
     if date_of(day).weekday() == 0:
         for e in list(comp["employees"].values()):
-            if e["status"] != "active":
+            if e["status"] != "active" or e.get("temp"):
                 continue
             market = data.WAGES[e["role"]] * (0.9 + 0.08 * e["skill"]) * wage_mult(g)
             e["morale"] += 2 if e["wage"] >= market * 0.97 else -2

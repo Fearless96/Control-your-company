@@ -18,6 +18,7 @@ os.environ["APPDATA"] = os.environ["XDG_DATA_HOME"]
 from cyc import engine, world, data, net, storage, bank, b2b, geography, VERSION  # noqa: E402
 from cyc.engine import Game, COMMANDS  # noqa: E402
 from cyc.util import strip  # noqa: E402
+from cyc import company as co  # noqa: E402
 
 
 def run(g, pid, line):
@@ -1225,6 +1226,116 @@ class RegulationNotice(unittest.TestCase):
         finally:
             for k, v in saved.items():
                 data.REGULATIONS[k]["chance"] = v
+
+
+class WorkshopStockTempsValuation(unittest.TestCase):
+    def _game(self, seed):
+        random.seed(seed)
+        g = Game(mode="single")
+        pid = g.add_player("W")
+        g.connected = {pid}
+        g.create_company_for(pid, "Shop BV", "electrical", "Brightwater")
+        comp = g.active(pid)
+        comp["cash"] = 500000
+        return g, pid, comp
+
+    def test_design_build_and_sell_own_system(self):
+        from cyc import commands_workshop as ws
+        g, pid, comp = self._game(31)
+        self.assertIn("You need the license", run(g, pid, "design heatpump"))
+        cat = ws.can_design(comp)[0]
+        cash = comp["cash"]
+        out = run(g, pid, "design %s premium Spark One" % cat)
+        self.assertIn("Development of Spark One", out)
+        d = next(iter(comp["workshop"]["designs"].values()))
+        self.assertLess(comp["cash"], cash)
+        self.assertIn("still being developed", run(g, pid, "build %s 5" % d["id"]))
+        while d["status"] != "ready":
+            run(g, pid, "end")
+        run(g, pid, "build %s 20" % d["id"])
+        self.assertEqual(d["stock"], 0)
+        for _ in range(30):
+            if d["stock"]:
+                break
+            run(g, pid, "end")
+        self.assertEqual(d["stock"], 20)
+        self.assertIn("Buyers are", run(g, pid, "retail %s %d" % (d["id"], round(d["market"] * 0.8))))
+        invoices = len(comp["invoices"])
+        for _ in range(40):
+            run(g, pid, "end")
+        self.assertGreater(d["sold"], 0, "other companies order your system")
+        self.assertEqual(d["sold"] + d["stock"], 20)
+        self.assertGreater(len(comp["invoices"]), invoices)
+        self.assertIn("Workshop", run(g, pid, "workshop"))
+        # too expensive: nobody is interested
+        d["price"] = d["market"] * 3
+        self.assertEqual(ws.demand_chance(g, comp, d)[0], 0)
+
+    def test_sell_stock(self):
+        g, pid, comp = self._game(32)
+        m = next(x for x in g.s["world"]["products"].values() if x["status"] == "active")
+        comp["inventory"][m["id"]] = 6
+        offer = run(g, pid, "sellstock %s 4" % m["id"])
+        self.assertIn("per unit", offer)
+        self.assertEqual(comp["inventory"][m["id"]], 6, "only an offer")
+        o = comp["stock_offers"][m["id"]]
+        cash = comp["cash"]
+        run(g, pid, "sellstock %s 4 accept" % m["id"])
+        self.assertEqual(comp["inventory"][m["id"]], 2)
+        self.assertGreater(comp["cash"], cash + o["unit"] * 4 - 0.01)
+        # end-of-life stock sells for less than active stock
+        m["status"] = "discontinued"
+        comp["stock_offers"] = {}
+        o2 = __import__("cyc.commands_stock", fromlist=["x"]).stock_offer(g, comp, m["id"])
+        self.assertLess(o2["unit"], o["unit"])
+        self.assertIn("You can sell 1 to 2", run(g, pid, "sellstock %s 5" % m["id"]))
+
+    def test_temp_from_agency(self):
+        from cyc import commands_temp as ct
+        g, pid, comp = self._game(33)
+        out = run(g, pid, "temps")
+        self.assertIn(ct.AGENCY, out)
+        tid = next(iter(comp["temp_pool"]))
+        rate = comp["temp_pool"][tid]["rate"]
+        wages_before = co.monthly_costs(g, comp)["wages"]
+        self.assertIn("works for you from", run(g, pid, "hiretemp %s 5" % tid))
+        e = comp["employees"][tid]
+        self.assertEqual(e["status"], "pending")
+        self.assertEqual(co.monthly_costs(g, comp)["wages"], wages_before, "temps get no wage")
+        self.assertIn("agency trains", run(g, pid, "train %s skill" % tid))
+        for _ in range(12):
+            if tid not in comp["employees"]:
+                break
+            run(g, pid, "end")
+        self.assertNotIn(tid, comp["employees"], "the temp leaves by themselves")
+        bills = [b for b in comp["bills"].values() if b["supplier"] == ct.AGENCY]
+        self.assertTrue(bills)
+        total_net = sum(b["amount"] for b in bills) / 1.21
+        self.assertAlmostEqual(total_net, 5 * 8 * rate, delta=1)
+
+    def test_valuation_of_business_for_sale(self):
+        from cyc import commands_valuation as cv, world
+        g, pid, comp = self._game(34)
+        if not g.s["world"]["market"]:
+            world._new_market_business(g)
+        biz = next(iter(g.s["world"]["market"].values()))
+        cv.hidden(g, biz)["debts"] = 12000
+        cash = comp["cash"]
+        out = run(g, pid, "valuation %s" % biz["id"])
+        self.assertIn("will value", out)
+        self.assertLess(comp["cash"], cash)
+        v = next(iter(comp["valuations"].values()))
+        while v["status"] == "pending":
+            run(g, pid, "end")
+        self.assertEqual(v["status"], "ready")
+        rep = run(g, pid, "valuation %s" % v["id"])
+        self.assertIn("Fair value", rep)
+        self.assertIn("unpaid bills", rep)
+        self.assertLessEqual(v["report"]["low"], v["report"]["fair"])
+        self.assertTrue(any("Valuation report" in m["subject"] for m in comp["inbox"]))
+        # buying it brings the hidden debts along
+        new = co.company_from_market(g, pid, biz)
+        self.assertTrue(any(b["amount"] == 12000 for b in new["bills"].values()))
 
 
 class GameWindow(unittest.TestCase):

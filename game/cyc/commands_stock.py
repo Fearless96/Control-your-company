@@ -142,6 +142,60 @@ def cmd_stock(g, pid, comp, args, rest):
 
 
 # ======================================================================= apprentices
+# ======================================================================= selling stock
+BUYERS = ["Kaldor Surplus Trading", "Second Life Tech", "RepairParts Kaldoria", "Discount Installer Supplies", "Tech Outlet Kaldor"]
+
+
+def stock_offer(g, comp, mid):
+    """What a stock buyer pays per unit today (less for end-of-life and discontinued products)."""
+    m = g.s["world"]["products"][mid]
+    offers = comp.setdefault("stock_offers", {})
+    o = offers.get(mid)
+    if o and o["day"] == g.s["day"]:
+        return o
+    import random
+    lo, hi = {"active": (0.6, 0.8), "eol": (0.45, 0.65), "discontinued": (0.2, 0.45)}.get(m["status"], (0.5, 0.7))
+    base = world.product_price(g, m)
+    o = offers[mid] = {"day": g.s["day"], "unit": round(base * random.uniform(lo, hi), 2), "buyer": random.choice(BUYERS),
+                       "base": base, "status": m["status"]}
+    return o
+
+
+def free_stock(comp, mid):
+    return max(0, comp["inventory"].get(mid, 0) - reserved(comp).get(mid, 0))
+
+
+@cmd("Purchasing", "sellstock <M> [qty] [accept]", aliases=("sell_stock", "dumpstock"))
+def cmd_sellstock(g, pid, comp, args, rest):
+    """Sell products from stock to a stock buyer (for example end-of-life systems). Without 'accept' you only see the offer."""
+    need(args, "Usage: sellstock <product> [qty] [accept]")
+    m = find(g.s["world"]["products"], args[0], "product")
+    have = comp["inventory"].get(m["id"], 0)
+    need(have > 0, "You have no %s in stock" % m["name"])
+    free = free_stock(comp, m["id"])
+    need(free > 0, "All %d are reserved for open work orders" % have)
+    qty = free
+    if len(args) > 1 and args[1].isdigit():
+        qty = int(args[1])
+    need(1 <= qty <= free, "You can sell 1 to %d (%d in stock, %d reserved for work orders)" % (free, have, have - free))
+    o = stock_offer(g, comp, m["id"])
+    total = round(o["unit"] * qty, 2)
+    why = {"eol": "it is end of life", "discontinued": "it is discontinued"}.get(o["status"], "it is second hand stock")
+    if not (len(args) > 1 and args[-1].lower() in ("accept", "yes", "sell")):
+        return ("%s offers %s per unit for %s (new %s; less because %s): %d x = %s excl. VAT. "
+                "Accept with: sellstock %s %d accept (the offer is valid today)." % (
+                    o["buyer"], money(o["unit"]), m["name"], money(o["base"]), why, qty, money(total), m["id"], qty))
+    comp["inventory"][m["id"]] = have - qty
+    from . import company as co
+    taxes = co.taxes
+    gross = taxes.vat_on_sale(comp, total)
+    co.ledger(g, comp, gross, "Sold %d x %s from stock to %s" % (qty, m["name"], o["buyer"]))
+    taxes.book(g, comp, "rev", total)
+    if comp.get("stock_min", {}).get(m["id"]) and comp["inventory"][m["id"]] < comp["stock_min"][m["id"]] and m["status"] != "active":
+        comp["stock_min"][m["id"]] = 0          # do not reorder what you are clearing out
+    return "Sold %d x %s to %s for %s + VAT = %s. %d left in stock." % (qty, m["name"], o["buyer"], money(total), money(gross), comp["inventory"][m["id"]])
+
+
 def mentees(comp, tech_id):
     return [e for e in comp["employees"].values() if e.get("mentor") == tech_id and e["role"] == "apprentice"
             and e["status"] in ("active", "pending")]
