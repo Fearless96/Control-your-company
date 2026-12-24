@@ -125,6 +125,7 @@ def schedule_changed(w, d, h):
     """Called when the player re-plans a work order some other way."""
     r = open_request(w)
     if r and (d, h) == (r["day"], r["hour"]):
+        w["desired"] = d                 # the customer's own new date
         r["status"] = "accepted"
         _sat(w, ACCEPT_BONUS)
     elif r:

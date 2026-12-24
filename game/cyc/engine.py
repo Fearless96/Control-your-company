@@ -6,7 +6,7 @@ import shlex
 
 from . import data, world, company as co, contracts, taxes, bank, b2b, calc, VERSION
 from .util import (c, money, fmt_day, table, header, bar, add_workdays, next_monday,
-                   parse_day, is_workday, date_of, person_name, business_name, strip)
+                   parse_day, is_workday, date_of, person_name, business_name, strip, add_months, days_too_late)
 
 COMMANDS = {}
 ALIASES = {}
@@ -420,7 +420,7 @@ def cmd_status(g, pid, comp, args, rest):
             bl, _, _ = co.wo_blockers(g, comp, w, max(day, w["scheduled"]))
             if bl:
                 alerts.append("%s problem: %s" % (w["id"], bl[0]))
-        if w["status"] == "planning" and w["promised"] <= day + 10:
+        if w["status"] == "planning" and min(w["promised"], add_months(co.wanted_day(w), 1)) <= day + 10:
             alerts.append("%s not scheduled yet (promised %s)" % (w["id"], fmt_day(w["promised"])))
     if credit_hold(g, comp):
         alerts.append("CREDIT HOLD - pay overdue bills")
@@ -679,9 +679,8 @@ def cmd_call(g, pid, comp, args, rest):
             hint = "Honestly, it is a bit above our budget."
         else:
             hint = "That price is far more than we had in mind."
-        late = q["start"] - req["desired"]
-        if late > 10:
-            hint += " The start date is also later than we would like."
+        if days_too_late(q["start"], req["desired"]):
+            hint += " And the start date is more than a month after the date we asked for; that is too long for us."
         return "%s (%s) about %s: '%s'" % (cust["contact"], cust["name"], q["id"], hint)
     need(day - cust["last_call"] >= 10, "You called %s recently. Give them some time." % cust["name"])
     cust["last_call"] = day
@@ -1214,6 +1213,18 @@ def _set_schedule(g, comp, w, d, h):
     if changed:
         from . import commands_customer
         commands_customer.schedule_changed(w, d, h)
+    late = days_too_late(d, co.wanted_day(w))
+    if changed and late and w.get("date_complained") != d:
+        # more than a month after the date the customer asked for: they complain
+        w["date_complained"] = d
+        w["sat_adjust"] = w.get("sat_adjust", 0) - 5
+        cu = comp["customers"].get(w["customer"])
+        if cu:
+            co.mail(g, comp, cu["name"], "Complaint about the date of %s" % w["id"],
+                    "You planned our job on %s, but we asked for %s. A month later we could accept, but this is %d day(s) more. "
+                    "Please plan it sooner.\n\n%s" % (fmt_day(d), fmt_day(co.wanted_day(w)), late, cu["contact"]), ref=w["id"])
+            g.company_event(comp, c("COMPLAINT", "yellow") + " %s complains: %s is planned %s, more than a month after the date they asked for (%s)." % (
+                cu["name"], w["id"], fmt_day(d), fmt_day(co.wanted_day(w))))
     if changed and w.get("missed"):
         w["replanned"] = g.s["day"]          # the missed days are dealt with
     w["scheduled"] = d
@@ -1232,8 +1243,10 @@ def _set_schedule(g, comp, w, d, h):
             msg += c(" Materials are not ordered yet!", "yellow")
         elif po["promised"] > d:
             msg += c(" Materials are only expected %s!" % fmt_day(po["promised"]), "yellow")
-    if d > w["promised"] + 5:
-        msg += c(" That is later than you promised (%s); expect a less happy customer." % fmt_day(w["promised"]), "yellow")
+    if late:
+        msg += c(" That is more than a month after the date the customer asked for (%s): they complain and will be less happy." % fmt_day(co.wanted_day(w)), "yellow")
+    elif d > co.wanted_day(w):
+        msg += c(" Later than the customer asked for (%s), but within a month, which they accept." % fmt_day(co.wanted_day(w)), "dim")
     return msg + " Don't forget 'notify %s' and 'brief %s'." % (w["id"], w["id"])
 
 

@@ -62,6 +62,23 @@ def date_of(day):
     return START_DATE + datetime.timedelta(days=day)
 
 
+def add_months(day, n=1):
+    """The same date n calendar months later (or the last day of that month)."""
+    import calendar
+    d = date_of(day)
+    m = d.month - 1 + n
+    y, m = d.year + m // 12, m % 12 + 1
+    target = datetime.date(y, m, min(d.day, calendar.monthrange(y, m)[1]))
+    return day + (target - d).days
+
+
+def days_too_late(day, wanted):
+    """Customers accept a date up to one month after the date they asked for; this is how many days later than that it is."""
+    if wanted is None or day is None:
+        return 0
+    return max(0, day - add_months(wanted, 1))
+
+
 def fmt_day(day):
     if day is None:
         return "-"

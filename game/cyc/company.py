@@ -3,7 +3,7 @@ import random
 
 from . import data, world, taxes, contracts, geography, calc, bank, b2b
 from .util import (add_workdays, date_of, fmt_day, is_workday, money, person_name,
-                   business_name, street, email_for, phone, domain_for, poisson, c)
+                   business_name, street, email_for, phone, domain_for, poisson, c, days_too_late)
 
 HOURS_PER_DAY = 8
 
@@ -241,6 +241,11 @@ def estimate_daily_hours(g, comp, wo, crew=None, day=None):
     travel = 2 * world.distance(comp["hq"], cust["city"]) / 60.0 if cust else 1
     travel += geography.site_hours_lost(cust)
     return sum(max(0.5, HOURS_PER_DAY - travel) * productivity(e) for e in crew)
+
+
+def wanted_day(wo):
+    """The date the customer asked for (or the start date you agreed, for older work orders)."""
+    return wo.get("desired", wo.get("promised"))
 
 
 def create_workorder(g, comp, customer, job, model, qty, price, promised, quote=None):
@@ -519,9 +524,9 @@ def quote_ratio(g, comp, q, price=None):
     """How the price compares to what the customer wants to pay (<= 1 means acceptable)."""
     req = comp["requests"][q["request"]]
     ratio = (price or q["price"]) / customer_budget(g, comp, req)
-    late = q["start"] - req["desired"]
-    if late > 10:
-        ratio += 0.012 * (late - 10)
+    late = days_too_late(q["start"], req["desired"])
+    if late:
+        ratio += 0.08 + 0.012 * late
     if q.get("followed_up"):
         ratio -= 0.03
     if req["model"] and q["model"] != req["model"]:
@@ -553,9 +558,12 @@ def accept_quote(g, comp, q, price=None, note="accepted"):
     if len(items) > 1:
         shares[0] = round(q["price"] - sum(shares[1:]), 2)
     wo = create_workorder(g, comp, cust["id"], req["job"], q["model"], req["qty"], shares[0], promised, q["id"])
+    wo["desired"] = req["desired"]
     if len(items) > 1:
         wos = [wo] + [create_workorder(g, comp, cust["id"], it["job"], mid, it["qty"], sh, promised, q["id"])
                       for it, mid, sh in zip(items[1:], models[1:], shares[1:])]
+        for w in wos:
+            w["desired"] = req["desired"]
         for w in wos:
             w["bundle"] = [x["id"] for x in wos]
         q["wos"] = [x["id"] for x in wos]
@@ -573,9 +581,17 @@ def evaluate_quote(g, comp, q, day):
     budget = customer_budget(g, comp, req)
     price = q["price"]
     ratio = price / budget
-    late = q["start"] - req["desired"]
-    if late > 10:
-        ratio += 0.012 * (late - 10)
+    late = days_too_late(q["start"], req["desired"])
+    if late:
+        # more than a month after the date they asked for: they complain, and it counts against your quote
+        ratio += 0.08 + 0.012 * late
+        if not q.get("date_complaint"):
+            q["date_complaint"] = True
+            mail(g, comp, "%s <%s>" % (cust["name"], cust["email"]), "Re: quote %s - start date" % q["id"],
+                 "We asked for a start around %s, and you propose %s. That is more than a month later than we wanted. "
+                 "We do not like waiting that long; can it not be sooner?\n\n%s" % (fmt_day(req["desired"]), fmt_day(q["start"]), cust["contact"]), ref=q["id"])
+            g.company_event(comp, c("COMPLAINT", "yellow") + " %s: the start date of quote %s (%s) is more than a month after the date they asked for (%s)." % (
+                cust["name"], q["id"], fmt_day(q["start"]), fmt_day(req["desired"])))
     if q.get("followed_up"):
         ratio -= 0.03
     if req["model"] and q["model"] != req["model"]:
@@ -785,8 +801,9 @@ def complete_workorder(g, comp, wo, crew, day):
         return
     skill = sum(e["skill"] for e in crew) / float(len(crew))
     sat = 58 + skill * 6 + (6 if wo["informed"] else 0) - wo["delay_days"] * 3 + wo.get("sat_adjust", 0)
-    if day > wo["promised"] + 10:
-        sat -= min(20, (day - wo["promised"] - 10) // 2)
+    late = days_too_late(wo.get("started") or day, wanted_day(wo))
+    if late:
+        sat -= min(25, 5 + late // 2)
     sat = max(0, min(100, int(sat + random.randint(-6, 6))))
     wo["satisfaction"] = sat
     comp["reputation"] = max(0, min(100, comp["reputation"] + (sat - 62) / 8.0))

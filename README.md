@@ -58,6 +58,7 @@ The window uses Edge or Chrome in app mode if they are installed, otherwise your
   - You set the labour rate, markup, discount or a fixed price, the start date and how long the price stays valid.
   - `calcs` shows every calculation with its send-by and valid-until dates, and a checklist warns you about problems.
   - Miss the date and the request is gone.
+- **Start dates**: customers accept a start date up to one month after the date they asked for. A later date in a quote makes them complain and less likely to accept, and planning a work order more than a month after their date brings a complaint and a less happy customer. The request window shows until when they accept a start.
   - Some customers answer after your price expired and still want it. Then you `calc honour`, `calc requote` or `calc decline`.
 - **Companies asking companies for quotes**:
   - Some customers ask several companies, including the other players, for a quote. The lowest good offer wins.

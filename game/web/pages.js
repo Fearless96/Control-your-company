@@ -100,7 +100,7 @@ async function requestDialog(rid) {
   const m = modal({ title: `Request ${rid} - ${jobName(r.job)}${(r.extras || []).length ? ` + ${r.extras.length} more` : ''}`, wide: true, body: `
     <div class="grid2"><div>
       <div class="kv"><div>Customer</div><div><a href="#/customers/${cu.id}">${esc(cu.name)}</a> (${esc(cu.type)})</div><div>Address</div><div>${esc(cu.street)}, ${esc(cu.city)}</div>
-      <div>Contact</div><div>${esc(cu.contact)} · ${esc(cu.phone)}</div><div>Wants start</div><div>${esc(fmtDay(r.desired, true))}</div><div>Quote before</div><div><b>${esc(fmtDay(r.expires, true))}</b></div></div>
+      <div>Contact</div><div>${esc(cu.contact)} · ${esc(cu.phone)}</div><div>Wants start</div><div>${esc(fmtDay(r.desired, true))}${r._accept_until != null ? `<br><span class="small muted">accepts a start until ${esc(fmtDay(r._accept_until))}</span>` : ''}</div><div>Quote before</div><div><b>${esc(fmtDay(r.expires, true))}</b></div></div>
       ${(r.extras || []).length ? `<div class="section-title">Combined order: one quote for everything</div><ol class="items">${reqItems(r).map((x) => `<li><b>${esc(jobName(x.job))}</b>${sizeText(x.job, x.qty) ? ' · ' + esc(sizeText(x.job, x.qty)) : ''}${prod(x.model) ? ' · ' + esc(prod(x.model).name) : ''}</li>`).join('')}</ol><p class="small muted">Your price covers all of it. When they accept, each job becomes its own work order.</p>`
         : sizeText(r.job, r.qty) ? `<p class="small">Size: <b>${esc(sizeText(r.job, r.qty))}</b></p>` : ''}
       ${r.note ? `<p class="small">${wishBadge(r)} “${esc(r.note)}”</p>` : ''}
@@ -108,12 +108,19 @@ async function requestDialog(rid) {
       ${r.rfq ? `<p class="small">${badge('rfq', 'RFQ')} Another company asks you to quote as their subcontractor.</p>` : ''}
       <div class="section-title">Quick quote</div>
       <div class="form-grid"><label class="f"><span>Price excl. VAT (market ≈ ${money(fair)})</span><input id="qPrice" type="number" value="${Math.round(fair / 10) * 10}"></label>
-      <label class="f"><span>Start date</span><input id="qStart" type="date" value="${isoDay(Math.max(r.desired, workdays(S.day + 1, 6)[5]))}"></label>
+      <label class="f"><span>Start date</span><input id="qStart" type="date" value="${isoDay(Math.max(r.desired, workdays(S.day + 1, 6)[5]))}"><span class="small" id="qStartNote"></span></label>
       <label class="f"><span>Price valid until</span><input id="qValid" type="date" value="${isoDay(workdays(S.day + 1, 15)[14])}"></label></div>
     </div><div><div class="section-title" style="margin-top:0">Estimate</div><pre class="gt" style="max-height:380px;overflow:auto">${gt(est.out)}</pre></div></div>`,
     buttons: [{ label: 'Refuse request', cls: 'danger', onClick: async (close) => { const v = await form('Refuse ' + rid, [{ name: 'why', label: 'Reason (sent to the customer)', value: 'we cannot take on this job at the moment', wide: true }], 'Refuse'); if (v) { close(); run(`refuse ${rid} ${v.why}`); } } },
       { label: existing ? `Open calculation ${existing.id}` : 'Make a calculation', onClick: async (close) => { close(); if (existing) { location.hash = '#/calcs/' + existing.id; return; } const res = await run('calc new ' + rid, { show: 'none' }); const mm = res && res.out.match(/Calculation (CA\d+)/); if (mm) location.hash = '#/calcs/' + mm[1]; else if (res) toast(plain(res.out), 'error'); } },
       { label: 'Send quote', cls: 'primary', onClick: (close, bg) => { close(); run(`quote ${rid} ${$('#qPrice', bg).value} start=${$('#qStart', bg).value} valid=${$('#qValid', bg).value}`); } }] });
+  const qs = $('#qStart', m.el); const note = $('#qStartNote', m.el);
+  if (qs && note && r._accept_until != null) {
+    const upd = () => { const late = qs.value && qs.value > isoDay(r._accept_until);
+      note.className = 'small ' + (late ? 't-red' : 'muted');
+      note.textContent = late ? `More than a month after ${fmtDay(r.desired)}: the customer will complain and is less likely to accept.` : `The customer accepts a start until ${fmtDay(r._accept_until)}.`; };
+    qs.oninput = upd; qs.onchange = upd; upd();
+  }
   return m;
 }
 // size of a job ("12 fittings") and the items of a combined order

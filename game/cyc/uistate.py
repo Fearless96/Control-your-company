@@ -64,6 +64,8 @@ def _company(g, pid, comp):
             except Exception:
                 r["_fair"] = None
             r["_banned"] = world.job_banned(g, r["job"])
+        from .util import add_months
+        r["_accept_until"] = add_months(r["desired"], 1)
         reqs[rid] = r
     out["requests"] = reqs
     calcs = {}

@@ -1338,6 +1338,51 @@ class WorkshopStockTempsValuation(unittest.TestCase):
         self.assertTrue(any(b["amount"] == 12000 for b in new["bills"].values()))
 
 
+class OneMonthDateTolerance(unittest.TestCase):
+    def test_customers_accept_a_month_later_and_complain_after(self):
+        from cyc.util import add_months, days_too_late
+        random.seed(41)
+        g = Game(mode="single")
+        pid = g.add_player("M")
+        g.connected = {pid}
+        g.create_company_for(pid, "Month BV", "electrical", "Brightwater")
+        comp = g.active(pid)
+        req = next(r for r in comp["requests"].values() if r["status"] == "open")
+        limit = add_months(req["desired"], 1)
+        self.assertEqual(days_too_late(limit, req["desired"]), 0)
+        self.assertEqual(days_too_late(limit + 3, req["desired"]), 3)
+        price = round(co.request_fair(g, req))
+        q = {"id": "QX", "request": req["id"], "price": price, "start": req["desired"], "model": req["model"]}
+        base = co.quote_ratio(g, comp, q)
+        q["start"] = limit
+        self.assertAlmostEqual(co.quote_ratio(g, comp, q), base, places=6, msg="up to a month later is fine")
+        q["start"] = limit + 10
+        self.assertGreater(co.quote_ratio(g, comp, q), base + 0.1, msg="more than a month later counts against the quote")
+        # a work order planned more than a month after the wanted date: the customer complains
+        q.update({"start": req["desired"], "status": "pending", "rounds": 0})
+        comp["quotes"]["QX"] = q
+        wo = co.accept_quote(g, comp, q)
+        self.assertEqual(wo["desired"], req["desired"])
+        from cyc.util import is_workday
+        d = limit + 5
+        while not is_workday(d):
+            d += 1
+        inbox = len(comp["inbox"])
+        out = run(g, pid, "schedule %s %s" % (wo["id"], __import__("cyc.util", fromlist=["x"]).date_of(d).isoformat()))
+        if "Cannot plan" not in out:
+            self.assertIn("more than a month", out)
+            self.assertTrue(any("Complaint" in m["subject"] for m in comp["inbox"][inbox:]))
+            self.assertEqual(wo["sat_adjust"], -5)
+            run(g, pid, "schedule %s %s" % (wo["id"], __import__("cyc.util", fromlist=["x"]).date_of(d).isoformat()))
+            self.assertEqual(sum(1 for m in comp["inbox"] if "Complaint" in m["subject"]), 1, "one complaint per date")
+        d2 = req["desired"] + 7
+        while not is_workday(d2):
+            d2 += 1
+        out2 = run(g, pid, "schedule %s %s" % (wo["id"], __import__("cyc.util", fromlist=["x"]).date_of(d2).isoformat()))
+        if "Cannot plan" not in out2:
+            self.assertIn("within a month", out2)
+
+
 class GameWindow(unittest.TestCase):
     """The game window: a local web server that runs the same game commands."""
 
