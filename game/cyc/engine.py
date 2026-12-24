@@ -1149,6 +1149,39 @@ def cmd_assign(g, pid, comp, args, rest):
         " %s comes along as apprentice." % " and ".join(came) if came else "", w["id"])
 
 
+@cmd("Work orders & planning", "travel <WO> <E> van|public|own", aliases=("transport",))
+def cmd_travel(g, pid, comp, args, rest):
+    """Let an apprentice go to the job by public transport or with their own transport, so they need no seat
+    in the van. That way 3 people can work on a site with a 2-seat van. Public transport costs a ticket and some
+    working time (it is slower); own transport costs a mileage allowance."""
+    need(len(args) >= 2, "Usage: travel <WO> <E> van|public|own")
+    w = _open_wo(comp, args[0])
+    emp = find(comp["employees"], args[1].upper(), "employee")
+    need(emp["id"] in w["crew"], "%s is not on the crew of %s" % (emp["name"], w["id"]))
+    need(emp["role"] == "apprentice", "Only apprentices can travel on their own; technicians drive the van with the tools.")
+    mode = args[2].lower() if len(args) > 2 else "public"
+    mode = {"pt": "public", "train": "public", "bus": "public", "car": "own", "scooter": "own", "bike": "own"}.get(mode, mode)
+    need(mode in data.TRAVEL_MODES, "Choose van, public or own")
+    tr = w.setdefault("travel", {})
+    if mode == "van":
+        tr.pop(emp["id"], None)
+    else:
+        tr[emp["id"]] = mode
+    w["briefed"] = False
+    veh = comp["vehicles"].get(w["vehicle"]) if w["vehicle"] else None
+    seats = data.VEHICLES[veh["type"]]["seats"] if veh else None
+    riders = [e for e in w["crew"] if co.own_way(w, comp["employees"][e]) == "van"]
+    msg = "%s goes to %s %s." % (emp["name"], w["id"], data.TRAVEL_MODES[mode])
+    if mode != "van":
+        msg += " That costs %s per day%s." % (money(co.travel_cost(comp, w, mode)),
+                                              ", and public transport is slower, so about %d%% of the day is worked" % round(100 * co.public_transport_factor(comp, w)) if mode == "public" else "")
+    if seats is not None:
+        msg += " In the van: %d of %d seats." % (len(riders), seats)
+        if len(riders) > seats:
+            msg += c(" Still too many for the van: send another apprentice on their own or use a bigger van.", "yellow")
+    return msg + " Remember to 'brief %s'." % w["id"]
+
+
 @cmd("Work orders & planning", "unassign <WO> [E]")
 def cmd_unassign(g, pid, comp, args, rest):
     """Remove one or all crew from a work order."""

@@ -728,7 +728,10 @@ def wo_blockers(g, comp, wo, day, used_emps=(), used_veh=(), tool_use=None, appl
         cust = comp["customers"].get(wo["customer"])
         if cust and world.lez_active(g) and cust["city"] in data.LEZ_CITIES and not spec["electric"]:
             blockers.append("%s is a zero-emission zone: needs an electric vehicle" % cust["city"])
-        crew = sorted(crew, key=lambda e: -productivity(e))[:spec["seats"]]
+        # apprentices that travel by public or own transport do not need a seat in the van
+        alone = [e for e in crew if own_way(wo, e) != "van"]
+        riders = sorted([e for e in crew if own_way(wo, e) == "van"], key=lambda e: -productivity(e))[:spec["seats"]]
+        crew = riders + alone
     if not crew:
         blockers.append("no crew available")
     elif not any(e["role"] == "technician" for e in crew):
@@ -748,6 +751,31 @@ def wo_blockers(g, comp, wo, day, used_emps=(), used_veh=(), tool_use=None, appl
         if have_tools.get(t, 0) - tool_use.get(t, 0) < 1:
             blockers.append("tool missing or in use: %s" % data.TOOLS[t]["name"])
     return blockers, crew, veh
+
+
+def own_way(wo, e):
+    """How this person gets to the job: 'van', 'public' or 'own' (only apprentices travel on their own)."""
+    if e["role"] != "apprentice":
+        return "van"
+    return wo.get("travel", {}).get(e["id"], "van")
+
+
+def travel_cost(comp, wo, mode):
+    """What one day of travelling on their own costs (there and back)."""
+    cust = comp["customers"].get(wo["customer"])
+    km = world.distance(comp["hq"], cust["city"]) if cust else 20
+    if mode == "public":
+        return round(max(data.PT_FARE_MIN, 2 * km * data.PT_FARE_KM), 2)
+    if mode == "own":
+        return round(2 * km * data.OWN_TRANSPORT_KM, 2)
+    return 0.0
+
+
+def public_transport_factor(comp, wo):
+    """Public transport is slower than the van: part of the working day goes to the extra travel time."""
+    cust = comp["customers"].get(wo["customer"])
+    km = world.distance(comp["hq"], cust["city"]) if cust else 20
+    return max(0.4, 1 - (km / 60.0) / HOURS_PER_DAY)
 
 
 def note_missed(wo, day, hour, why):
@@ -823,6 +851,13 @@ def process_work(g, comp, day):
         for e in crew:
             own = float(used)
             real = own * (0.5 if e.get("slacking") else 1.0) * (0.85 if e.get("leaving") else 1.0)
+            way = own_way(wo, e)
+            if way != "van":
+                if way == "public":
+                    real *= public_transport_factor(comp, wo)
+                cost = travel_cost(comp, wo, way)
+                ledger(g, comp, -cost, "%s %s to %s (%s)" % (
+                    "Public transport ticket" if way == "public" else "Mileage allowance", e["name"], wo["id"], fmt_day(day)), pl="cost")
             e["perf"] = (e.get("perf", []) + [[day, round(own, 2), round(real, 2)]])[-15:]
             hours += real
         if hours < expected * 0.85:

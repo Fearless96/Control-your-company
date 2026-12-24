@@ -266,6 +266,11 @@ SUPPLIERS = {
     "fleetdealer":   {"name": "Fleet Dealer", "sells": "vehicles", "price": 1.00, "lead": 1.00, "late": 0.10, "max_disc": 7, "scale": 60000},
 }
 DEFAULT_SUPPLIER = {"products": "techwholesale", "tools": "toolpro", "vehicles": "fleetdealer"}
+# apprentices can travel to a job on their own, so more people can work on a site than the van has seats
+PT_FARE_KM = 0.20           # public transport ticket per km (there and back is paid both ways)
+PT_FARE_MIN = 5.0           # cheapest day ticket
+OWN_TRANSPORT_KM = 0.23     # mileage allowance per km for using their own car or scooter
+TRAVEL_MODES = {"van": "in the van", "public": "by public transport", "own": "with own transport"}
 CONTRACT_NOTICE_DAYS = 31   # every contract ends one month (31 days) after notice is given
 
 # --------------------------------------------------------------- taxes

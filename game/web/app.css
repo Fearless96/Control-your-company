@@ -509,3 +509,5 @@ ol.items { margin: 4px 0 6px; padding-left: 20px; } ol.items li { margin: 2px 0;
 .eu-date input.bad { border-color: #d0553f; box-shadow: 0 0 0 2px rgba(208,85,63,.15); }
 .eu-date .eu-pick { flex: none; width: auto; padding: 4px 8px; }
 .eu-date input.eu-native { position: absolute; right: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; border: 0; padding: 0; }
+
+.crew-pick .travel-sel { display: block; margin-top: 4px; font-size: 12px; padding: 2px 4px; height: auto; width: auto; max-width: 100%; }

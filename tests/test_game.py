@@ -556,6 +556,44 @@ class StockAndApprentices(unittest.TestCase):
         self.assertIn("with", run(g, pid, "staff"))
 
 
+    def test_apprentice_travels_on_their_own(self):
+        import copy
+        g, pid, comp = self._game()
+        from cyc import company
+        tech, appr = list(comp["employees"])
+        a2 = copy.deepcopy(comp["employees"][appr])
+        a2["id"], a2["name"] = "E99", "Second Apprentice"
+        comp["employees"]["E99"] = a2
+        veh = next(v for v in comp["vehicles"].values() if v["status"] == "active")
+        veh["type"] = "small_van"                    # 2 seats
+        cu = next(iter(comp["customers"]))
+        w = company.create_workorder(g, comp, cu, "elec_fusebox", None, 1, 900, g.s["day"] + 2)
+        w["materials_ready"] = True
+        run(g, pid, "assign %s %s %s E99 solo" % (w["id"], tech, appr))
+        run(g, pid, "vehicle %s %s" % (w["id"], veh["id"]))
+        day = g.s["day"] + 1
+        _, crew, _ = company.wo_blockers(g, comp, w, day)
+        self.assertEqual(len(crew), 2, "only 2 seats in the van")
+        self.assertIn("Only apprentices", run(g, pid, "travel %s %s public" % (w["id"], tech)))
+        out = run(g, pid, "travel %s E99 public" % w["id"])
+        self.assertIn("by public transport", out)
+        self.assertIn("2 of 2 seats", out)
+        _, crew, _ = company.wo_blockers(g, comp, w, day)
+        self.assertEqual(sorted(e["id"] for e in crew), sorted([tech, appr, "E99"]), "3 people on site")
+        run(g, pid, "notify %s" % w["id"])
+        run(g, pid, "brief %s" % w["id"])
+        w["informed"] = True
+        run(g, pid, "schedule %s tomorrow" % w["id"])
+        n = len(comp["ledger"])
+        run(g, pid, "end")
+        run(g, pid, "end")
+        tickets = [x for x in comp["ledger"][n:] if "Public transport ticket" in x["text"]]
+        self.assertTrue(tickets, "the ticket is paid")
+        self.assertAlmostEqual(-tickets[0]["amount"], company.travel_cost(comp, w, "public"))
+        self.assertIn("with own transport", run(g, pid, "travel %s E99 own" % w["id"]))
+        self.assertIn("in the van", run(g, pid, "travel %s E99 van" % w["id"]))
+        self.assertNotIn("E99", w.get("travel", {}))
+
     def test_rent_between_dates(self):
         g, pid, comp = self._game()
         from cyc.util import fmt_day, add_workdays
