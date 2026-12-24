@@ -794,9 +794,13 @@ def process_work(g, comp, day):
     """Each person, van and tool has an 8-hour day; work orders fill it from their start time."""
     from . import scheduling as sch, commands_rental
     active = [wo for wo in comp["workorders"].values()
-              if wo["status"] in ("scheduled", "in_progress") and wo["scheduled"] is not None and wo["scheduled"] <= day]
+              if wo["status"] in ("scheduled", "in_progress") and wo["scheduled"] is not None and wo["scheduled"] <= day
+              and not (wo["status"] == "in_progress" and wo.get("resume") and wo["resume"][0] > day)]
 
     def start_hour(wo):
+        res = wo.get("resume")
+        if wo["status"] == "in_progress" and res and res[0] == day:
+            return res[1]
         return wo.get("start_hour", 0) if wo["scheduled"] == day else 0
     active.sort(key=lambda w: (start_hour(w), w["scheduled"], int(w["id"][2:])))
     busy = {}                                    # resource -> hour it is free again today
@@ -884,6 +888,71 @@ def process_work(g, comp, day):
         else:
             g.company_event(comp, "%s: worked %s-%s, %.1f h of work, %d%% done." % (
                 wo["id"], sch.clock(h0), sch.clock(h1), hours, 100 * wo["hours_done"] / wo["hours_total"]), minor=True)
+
+
+def resolve_overruns(g, comp, day):
+    """After a working day: a job that runs over its planned time keeps going, and the later job it now overlaps
+    with is taken off the planning and marked as missed (to plan again). A job that has already started is not
+    taken off but continues in the first free time after it."""
+    from . import scheduling as sch
+    tomorrow = day + 1
+    for wo in comp["workorders"].values():
+        if wo.get("resume") and (wo["status"] != "in_progress" or wo["resume"][0] < tomorrow):
+            wo.pop("resume", None)
+    for w, hit, placed in list(sch.overlaps(g, comp)):
+        if not hit:
+            continue
+        why = "%s ran over its planned time" % hit["id"] if hit["status"] == "in_progress" else "overlaps with %s" % hit["id"]
+        if w["status"] == "in_progress":
+            free = sch._free_after(g, comp, w, placed, tomorrow)
+            if free:
+                w["resume"] = list(free)
+                g.company_event(comp, c("PLANNING", "yellow") + " %s continues %s %s, after %s (%s)." % (
+                    w["id"], fmt_day(free[0]), sch.clock(free[1]), hit["id"], why))
+            continue
+        old = w["scheduled"]
+        note_missed(w, day, w.get("start_hour", 0), "%s (was planned %s)" % (why, fmt_day(old)))
+        w["scheduled"] = None
+        w["start_hour"] = 0
+        w["status"] = "planning"
+        w["informed"] = False
+        w["bumped"] = {"day": day, "by": hit["id"], "was": old}
+        g.company_event(comp, c("MISSED", "red") + " %s (planned %s) is taken off the planning: %s. Plan it again ('schedule %s first') and inform the customer." % (
+            w["id"], fmt_day(old), why, w["id"]))
+
+
+def rebalance_once(g, comp):
+    """Once per saved game (1.19.2): jobs that ran over and stack on each other are moved to the first free
+    time, in order, so the planning fits again. Customers get the new appointment."""
+    if comp.get("rebalanced"):
+        return []
+    comp["rebalanced"] = 1
+    from . import scheduling as sch
+    moved = []
+    day = g.s["day"]
+    for w, hit, placed in list(sch.overlaps(g, comp)):
+        if not hit:
+            continue
+        a = sch.anchor(g, w) or (day, 0)
+        free = sch._free_after(g, comp, w, placed, max(day, a[0]), a[1] if a[0] >= day else 0)
+        if not free:
+            continue
+        if w["status"] == "in_progress":
+            w["resume"] = list(free)
+        else:
+            w["scheduled"], w["start_hour"] = free
+            w["replanned"] = day
+        moved.append("%s to %s %s" % (w["id"], fmt_day(free[0]), sch.clock(free[1])))
+        cu = comp["customers"].get(w["customer"])
+        if cu:
+            sent(g, comp, cu["email"], "New appointment for %s" % w["id"],
+                 "Dear %s,\n\nOur planning ran behind. We will be with you on %s from %s." % (cu["contact"], fmt_day(free[0]), sch.clock(free[1])))
+    if moved:
+        mail(g, comp, "Control your Company", "Planning rebalanced",
+             "Some jobs ran over their planned time and overlapped. They were moved to the first free time: %s. "
+             "The customers were sent their new appointment." % "; ".join(moved))
+        g.company_event(comp, c("PLANNING", "green") + " Overlapping jobs moved to the first free time: %s." % "; ".join(moved))
+    return moved
 
 
 def complete_workorder(g, comp, wo, crew, day):
@@ -1018,6 +1087,7 @@ def company_day(g, comp, day):
     # the work itself
     if wd:
         process_work(g, comp, day)
+        resolve_overruns(g, comp, day)
     # rentals whose last day this was are collected now, after the day's work
     commands_rental.collect(g, comp, day)
     # temps: count the booked day, weekly agency bill, bookings that end

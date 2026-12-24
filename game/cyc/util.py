@@ -84,8 +84,14 @@ def fmt_day(day):
     return "%s %02d-%02d-%d" % (WEEKDAYS[d.weekday()], d.day, d.month, d.year)       # European: day-month-year
 
 
+_WORKDAY = {}
+
+
 def is_workday(day):
-    return date_of(day).weekday() < 5
+    w = _WORKDAY.get(day)
+    if w is None:
+        w = _WORKDAY[day] = date_of(day).weekday() < 5
+    return w
 
 
 def next_workday(day):

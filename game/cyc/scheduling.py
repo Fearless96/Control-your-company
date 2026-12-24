@@ -38,12 +38,24 @@ def people(comp, wo, crew_ids=None):
     return len(_crew(comp, wo, crew_ids)) or max(1, data.JOBS[wo["job"]]["crew"])
 
 
+def rate(comp, wo, e):
+    """Work hours this person really delivers per clock hour on this job (notice period, public transport).
+    Slacking is left out: it is temporary, and planned jobs would otherwise keep growing into each other."""
+    r = 0.85 if e.get("leaving") is not None else 1.0
+    from . import company as co
+    if co.own_way(wo, e) == "public":
+        r *= co.public_transport_factor(comp, wo)
+    return r
+
+
 def hours_needed(g, comp, wo, crew_ids=None):
-    """Clock hours the rest of the job takes: the work hours divided by the number of people."""
+    """Clock hours the rest of the job takes: the work hours divided by what the crew really delivers per hour."""
     left = max(0.0, wo["hours_total"] - wo["hours_done"])
     if left <= 0:
         return 0
-    return max(1, int(math.ceil(left / float(people(comp, wo, crew_ids)) - 1e-9)))
+    crew = _crew(comp, wo, crew_ids)
+    per_hour = sum(rate(comp, wo, e) for e in crew) if crew else float(max(1, data.JOBS[wo["job"]]["crew"]))
+    return max(1, int(math.ceil(left / max(0.3, per_hour) - 1e-9)))
 
 
 def anchor(g, wo, start=None, hour=None):
@@ -53,6 +65,9 @@ def anchor(g, wo, start=None, hour=None):
         return start, (hour or 0)
     if wo["scheduled"] is None:
         return None
+    res = wo.get("resume")
+    if wo["status"] == "in_progress" and res and res[0] >= today:
+        return res[0], res[1]                     # pushed back after a job that ran over
     if wo["status"] == "in_progress" or wo["scheduled"] < today:
         return today, 0 if wo["scheduled"] < today else wo.get("start_hour", 0)
     return wo["scheduled"], wo.get("start_hour", 0)
@@ -135,13 +150,71 @@ def first_free(g, comp, wo, crew_ids=None, vehicle=None, from_day=None, from_hou
     h = from_hour
     for _ in range(250):
         if is_workday(day):
+            taken = busy.get(day, ())
             while h < HOURS:
-                if not _clash(_walk(day, h, n), busy):
+                if not any(x0 <= h < x1 for x0, x1, _w, _i in taken) and not _clash(_walk(day, h, n), busy):
                     return day, h
                 h += 1
         day += 1
         h = 0
     return None
+
+
+def _shares(a, b):
+    return bool(set(a["crew"]) & set(b["crew"])) or (a["vehicle"] and a["vehicle"] == b["vehicle"])
+
+
+def _order(g, wo):
+    """Who keeps their place when jobs overlap: started jobs first, then jobs on their planned date,
+    and last the jobs whose planned start has already passed without them starting (those were missed)."""
+    today = g.s["day"]
+    a = anchor(g, wo) or (today, 0)
+    started = wo["status"] == "in_progress"
+    passed = wo["status"] == "scheduled" and wo["scheduled"] < today
+    return (0 if started else 2 if passed else 1, wo.get("started", wo["scheduled"]) if started else a[0], a[1], int(wo["id"][2:]))
+
+
+def _free_after(g, comp, wo, placed, from_day, from_hour=0, cache=None):
+    """First (day, hour) from which wo fits next to the placed jobs."""
+    busy = {}
+    for o in placed:
+        if _shares(wo, o):
+            for d, h0, h1 in (cache[o["id"]] if cache and o["id"] in cache else slots(g, comp, o)):
+                busy.setdefault(d, []).append((h0, h1, ["x"], o["id"]))
+    n = hours_needed(g, comp, wo) or 1
+    day, h = from_day, from_hour
+    for _ in range(400):
+        if is_workday(day):
+            taken = busy.get(day, ())
+            while h < HOURS:
+                if not any(x0 <= h < x1 for x0, x1, _w, _i in taken) and not _clash(_walk(day, h, n), busy):
+                    return day, h
+                h += 1
+        day += 1
+        h = 0
+    return None
+
+
+def overlaps(g, comp):
+    """Go through the planning in order; yields (job, the earlier job it overlaps with, placed jobs so far)."""
+    jobs = sorted([w for w in comp["workorders"].values() if w["status"] in ACTIVE and w["scheduled"] is not None],
+                  key=lambda w: _order(g, w))
+    placed = []
+    cache = {}
+    for w in jobs:
+        mine = cache[w["id"]] = slots(g, comp, w)
+        hit = None
+        for o in placed:
+            if _shares(w, o):
+                theirs = {}
+                for d, h0, h1 in cache[o["id"]]:
+                    theirs.setdefault(d, []).append((h0, h1, ["x"], o["id"]))
+                if _clash(mine, theirs):
+                    hit = o
+                    break
+        yield w, hit, placed
+        cache[w["id"]] = slots(g, comp, w)      # it may have been moved (or taken off the planning)
+        placed.append(w)
 
 
 def materials_day(comp, wo):

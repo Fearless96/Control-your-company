@@ -91,6 +91,7 @@ class Game:
         for comp in self.s["companies"].values():
             co.ensure(comp)
             co.revoke_invalid_complaints(self, comp)
+            co.rebalance_once(self, comp)
 
     # -------------------------------------------------------------- basics
     def new_id(self, prefix):
@@ -1261,6 +1262,8 @@ def _set_schedule(g, comp, w, d, h):
     w["scheduled"] = d
     w["start_hour"] = h
     w["status"] = "scheduled"
+    w.pop("bumped", None)
+    w.pop("resume", None)
     if changed:
         w["informed"] = False
         w["briefed"] = False

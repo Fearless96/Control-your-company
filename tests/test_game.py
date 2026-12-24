@@ -8,6 +8,12 @@ import tempfile
 import threading
 import time
 import json
+
+
+def fmt(day):
+    from cyc.util import date_of
+    d = date_of(day)
+    return '%02d-%02d-%d' % (d.day, d.month, d.year)
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1613,6 +1619,79 @@ class DiscontinuedSupplierStock(unittest.TestCase):
         for _ in range(5):
             run(g, pid, "end")
         self.assertEqual(supply.left(g, m), 0)
+
+
+class Overruns(unittest.TestCase):
+    def _setup(self):
+        from cyc.util import add_workdays
+        random.seed(61)
+        g = Game(mode="single")
+        pid = g.add_player("O")
+        g.connected = {pid}
+        g.create_company_for(pid, "Overrun BV", "electrical", "Brightwater")
+        comp = g.active(pid)
+        tech, appr = list(comp["employees"])
+        veh = next(iter(comp["vehicles"]))
+        cu = next(iter(comp["customers"]))
+        d1 = add_workdays(g.s["day"], 1)
+        d2 = add_workdays(d1, 1)
+        wos = []
+        for d in (d1, d2):
+            w = co.create_workorder(g, comp, cu, "elec_fusebox", None, 1, 900, d)
+            w.update({"crew": [tech, appr], "vehicle": veh, "materials_ready": True, "informed": True, "briefed": True})
+            wos.append(w)
+        return g, pid, comp, wos, d1, d2
+
+    def test_overrun_takes_the_next_job_off_and_marks_it_missed(self):
+        from cyc import scheduling as sch
+        g, pid, comp, (w1, w2), d1, d2 = self._setup()
+        run(g, pid, "schedule %s %s 08:00" % (w1["id"], fmt(d1)))
+        run(g, pid, "schedule %s %s 08:00" % (w2["id"], fmt(d2)))
+        self.assertFalse([1 for w, hit, _ in sch.overlaps(g, comp) if hit])
+        # the first job turns out to be much bigger than planned and runs over into the next day
+        g.s["day"] = d1
+        w1["status"], w1["started"], w1["hours_total"] = "in_progress", d1, w1["hours_done"] + 40
+        co.resolve_overruns(g, comp, d1 - 1)
+        self.assertEqual(w1["status"], "in_progress", "the job that runs over keeps going")
+        self.assertEqual(w2["status"], "planning")
+        self.assertIsNone(w2["scheduled"])
+        self.assertIn("%s ran over" % w1["id"], w2["missed"][-1]["why"])
+        self.assertTrue(co.missed_open(w2, g.s["day"]))
+        self.assertFalse(w2["informed"], "the customer must hear the new date")
+        # planning it again puts it after the job that ran over, and it does not overlap again
+        out = run(g, pid, "schedule %s first" % w2["id"])
+        self.assertIn("scheduled", out)
+        self.assertGreater(w2["scheduled"], sch.end_day(g, comp, w1) - 1)
+        self.assertFalse([1 for w, hit, _ in sch.overlaps(g, comp) if hit])
+        self.assertFalse(co.missed_open(w2, g.s["day"]), "replanning deals with it")
+
+    def test_started_job_is_pushed_back_not_taken_off(self):
+        from cyc import scheduling as sch
+        g, pid, comp, (w1, w2), d1, d2 = self._setup()
+        g.s["day"] = d1
+        for w in (w1, w2):
+            w.update({"status": "in_progress", "scheduled": d1, "started": d1, "start_hour": 0})
+        w2["started"] = d1 + 0        # same start: the lower number keeps its place
+        co.resolve_overruns(g, comp, d1 - 1)
+        self.assertEqual(w2["status"], "in_progress")
+        self.assertTrue(w2.get("resume"))
+        self.assertFalse([1 for w, hit, _ in sch.overlaps(g, comp) if hit])
+
+    def test_existing_overlaps_are_rebalanced_once_on_loading(self):
+        import copy
+        from cyc import scheduling as sch
+        g, pid, comp, (w1, w2), d1, d2 = self._setup()
+        for w in (w1, w2):                     # stacked on top of each other (an old save)
+            w.update({"status": "scheduled", "scheduled": d1, "start_hour": 0})
+        self.assertTrue([1 for w, hit, _ in sch.overlaps(g, comp) if hit])
+        comp.pop("rebalanced", None)
+        g2 = Game(copy.deepcopy(g.s))
+        c2 = g2.s["companies"][comp["id"]]
+        self.assertFalse([1 for w, hit, _ in sch.overlaps(g2, c2) if hit], "the planning fits again")
+        self.assertEqual(c2["workorders"][w1["id"]]["scheduled"], d1, "the first job keeps its place")
+        self.assertGreaterEqual(c2["workorders"][w2["id"]]["scheduled"], d1)
+        self.assertTrue(any(m["subject"] == "Planning rebalanced" for m in c2["inbox"]))
+        self.assertTrue(any(m["subject"].startswith("New appointment") for m in c2["outbox"]))
 
 
 class GameWindow(unittest.TestCase):
