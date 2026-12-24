@@ -1047,8 +1047,16 @@ def cmd_wo(g, pid, comp, args, rest):
         mo = co.missed_open(w, g.s["day"]) if w["status"] in ("scheduled", "in_progress") else []
         rows.append([w["id"], cu["name"][:20], data.JOBS[w["job"]]["name"], money(w["price"]), w["status"] + (c(" MISSED x%d" % len(mo), "red") if mo else ""),
                      fmt_day(w["scheduled"])[4:] if w["scheduled"] is not None else "-", ",".join(w["crew"]) or "-",
-                     w["vehicle"] or "-", "yes" if w["materials_ready"] else ("ordered" if w["po"] else "no"), prog])
-    return table(["WO", "Customer", "Job", "Price", "Status", "Date", "Crew", "Veh", "Materials", "Done"], rows) if rows else "No work orders."
+                     w["vehicle"] or "-", "yes" if w["materials_ready"] else ("ordered" if w["po"] else "no"), prog, _late_note(w)])
+    return table(["WO", "Customer", "Job", "Price", "Status", "Date", "Crew", "Veh", "Materials", "Done", "Problems"], rows) if rows else "No work orders."
+
+
+def _late_note(w):
+    """'+Nd past 31 days' when an open work order is planned more than a month (31 days) after the agreed start."""
+    if w["status"] not in ("planning", "scheduled", "in_progress") or w["scheduled"] is None:
+        return ""
+    late = days_too_late(w["scheduled"], co.wanted_day(w))
+    return c("+%dd past 31 days" % late, "red") if late else ""
 
 
 @cmd("Work orders & planning", "plan <WO>")

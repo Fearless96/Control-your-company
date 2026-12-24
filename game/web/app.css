@@ -511,3 +511,5 @@ ol.items { margin: 4px 0 6px; padding-left: 20px; } ol.items li { margin: 2px 0;
 .eu-date input.eu-native { position: absolute; right: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; border: 0; padding: 0; }
 
 .crew-pick .travel-sel { display: block; margin-top: 4px; font-size: 12px; padding: 2px 4px; height: auto; width: auto; max-width: 100%; }
+
+.badge.late-tag { background: #fde3df; color: #b3321f; border: 1px solid #f1b3a8; white-space: nowrap; }

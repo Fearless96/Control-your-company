@@ -6,7 +6,7 @@ player, the host and players who join a multiplayer game identical."""
 import math
 
 from . import VERSION, data, world, bank, calc, taxes, geography, company as co
-from .util import fmt_day, date_of, add_workdays
+from .util import fmt_day, date_of, add_workdays, days_too_late
 
 TRIM = {"inbox": 150, "outbox": 60, "ledger": 120}
 
@@ -96,6 +96,9 @@ def _company(g, pid, comp):
             w["_slots"] = sch.slots(g, comp, comp["workorders"][wid])
             w["_mat"] = sch.materials_day(comp, w)
             w["_missed"] = co.missed_open(w, day)
+            agreed = co.wanted_day(w)
+            w["_agreed"] = agreed
+            w["_late"] = days_too_late(w["scheduled"], agreed) if w["scheduled"] is not None else 0
             if w["_slots"]:
                 w["_end"] = w["_slots"][-1][0]
             for e in w["crew"]:

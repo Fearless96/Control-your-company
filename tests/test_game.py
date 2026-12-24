@@ -1532,6 +1532,13 @@ class PlanningAgainstAgreedDate(unittest.TestCase):
         self.assertNotIn("more than a month", out)
         out = run(g, pid, "schedule %s 03-12-2027" % wo["id"])     # 32 days: one day too late
         self.assertIn("1 day(s) more than a month", out)
+        from cyc.uistate import snapshot
+        snap = snapshot(g, pid)["company"]["workorders"][wo["id"]]
+        self.assertEqual(snap["_late"], 1, "marked in the work order list")
+        run(g, pid, "schedule %s 02-12-2027" % wo["id"])
+        self.assertEqual(snapshot(g, pid)["company"]["workorders"][wo["id"]]["_late"], 0)
+        run(g, pid, "schedule %s 03-12-2027" % wo["id"])
+        self.assertIn("+1d past 31 days", run(g, pid, "wo"))
         self.assertTrue(any("Complaint" in m["subject"] for m in comp["inbox"][inbox:]))
 
 

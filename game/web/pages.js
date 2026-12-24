@@ -345,7 +345,8 @@ route(/^\/wo$/, () => {
       return tr([`<b>${w.id}</b>`, esc(cu.name), esc(cu.city), esc(jobName(w.job)) + (sizeText(w.job, w.qty) ? ` <span class="small muted">· ${esc(sizeText(w.job, w.qty))}</span>` : '') + ((w.bundle || []).length > 1 ? ` <span class="chip" title="${esc('Combined order: ' + w.bundle.join(', '))}">combined</span>` : ''), { r: money(w.price) }, badge(w.status) + ' ' + missedTag(w), w.scheduled != null ? esc(fmtDay(w.scheduled)) : `<span class="muted">promised ${esc(fmtDay(w.promised))}</span>`,
         esc(w.crew.map((e) => emp(e).name.split(' ')[0]).join(', ') || '-'), v ? esc(ST.vehicles[v.type].name) : '-', w.materials_ready ? '✓' : w.po ? 'ordered' : (ST.jobs[w.job].system || ST.jobs[w.job].materials ? '<span class="t-red">no</span>' : '-'),
         `<div class="progress" style="width:70px"><i style="width:${(100 * w.hours_done / w.hours_total) || 0}%"></i></div>`,
-        (w._blockers || []).length ? `<span class="blocker">${esc(w._blockers[0])}${w._blockers.length > 1 ? ` (+${w._blockers.length - 1})` : ''}</span>` : (w.status === 'completed' ? `<button class="btn sm primary" data-run="invoice ${w.id}">Invoice</button>` : '')], '#/wo/' + w.id);
+        (w._late > 0 ? `<span class="badge late-tag" title="${esc(`Planned ${fmtDay(w.scheduled, true)}: ${w._late} day(s) past the 31 days after the agreed start (${fmtDay(w._agreed, true)}). The customer complains.`)}">+${w._late}d past 31 days</span> ` : '') +
+        ((w._blockers || []).length ? `<span class="blocker">${esc(w._blockers[0])}${w._blockers.length > 1 ? ` (+${w._blockers.length - 1})` : ''}</span>` : (w.status === 'completed' ? `<button class="btn sm primary" data-run="invoice ${w.id}">Invoice</button>` : ''))], '#/wo/' + w.id);
     }), { empty: 'No work orders here.' })}</div>`;
   $$('[data-tab]', pc).forEach((a) => { a.onclick = () => { PREF.set('wo-tab', a.dataset.tab); render(); }; });
 });
