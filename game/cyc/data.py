@@ -266,7 +266,7 @@ SUPPLIERS = {
     "fleetdealer":   {"name": "Fleet Dealer", "sells": "vehicles", "price": 1.00, "lead": 1.00, "late": 0.10, "max_disc": 7, "scale": 60000},
 }
 DEFAULT_SUPPLIER = {"products": "techwholesale", "tools": "toolpro", "vehicles": "fleetdealer"}
-CONTRACT_NOTICE_DAYS = 30   # every contract ends one month after notice is given
+CONTRACT_NOTICE_DAYS = 31   # every contract ends one month (31 days) after notice is given
 
 # --------------------------------------------------------------- taxes
 VAT_RATE = 0.21            # charged on invoices, reclaimable on goods you buy

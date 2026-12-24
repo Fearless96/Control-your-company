@@ -284,7 +284,7 @@ def supplier_daily(g, comp, day):
             g.company_event(comp, "Supplier contract %s with %s has ended." % (sc["id"], s["name"]))
             continue
         if sc["status"] in ("active", "terminating") and date_of(day).day == 1 and sc["start"] is not None and day - sc["start"] >= 28:
-            month = spend(comp, sc["supplier"], 30, day)
+            month = spend(comp, sc["supplier"], 31, day)      # what you bought in the last month (31 days)
             if month < sc["min_spend"]:
                 fee = round((sc["min_spend"] - month) * 0.15, 2)
                 bid = g.new_id("B")

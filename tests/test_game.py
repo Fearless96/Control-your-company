@@ -1242,7 +1242,7 @@ class RegulationNotice(unittest.TestCase):
             r = regs["lez"]
             self.assertFalse(r["active"], "not in force yet, only announced")
             d0, d1 = date_of(day0), date_of(r["starts"])
-            self.assertEqual((d1.year * 12 + d1.month) - (d0.year * 12 + d0.month), 2, "two months notice")
+            self.assertEqual(r["starts"] - day0, 62, "two months notice, a month counts as 31 days")
             self.assertIn("lez", [x[0] for x in world.upcoming_regs(g)])
             self.assertTrue(any("New regulation" in m["subject"] for m in comp["inbox"]))
             self.assertTrue(any("ANNOUNCED" in n["text"] for n in g.s["world"]["news"]))
@@ -1388,6 +1388,7 @@ class OneMonthDateTolerance(unittest.TestCase):
         comp = g.active(pid)
         req = next(r for r in comp["requests"].values() if r["status"] == "open")
         limit = add_months(req["desired"], 1)
+        self.assertEqual(limit - req["desired"], 31, "a month counts as 31 days")
         self.assertEqual(days_too_late(limit, req["desired"]), 0)
         self.assertEqual(days_too_late(limit + 3, req["desired"]), 3)
         price = round(co.request_fair(g, req))

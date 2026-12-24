@@ -195,7 +195,7 @@ def daily(g, comp, day):
             co.mail(g, comp, "Tax Office", "Payment overdue %s" % b["id"],
                     "%s was due %s. A 5%% penalty (%s) was added. Pay now to avoid enforcement." % (b["text"], fmt_day(b["due"]), money(pen)))
             g.company_event(comp, c("TAX OVERDUE", "red") + " %s not paid on time: 5%% penalty." % b["text"])
-        elif day - b["last_interest"] >= 30:
+        elif day - b["last_interest"] >= 31:        # 1% interest per month (31 days)
             b["last_interest"] = day
             b["amount"] = round(b["amount"] * 1.01, 2)
         if day > b["due"] + 30:

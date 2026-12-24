@@ -1010,7 +1010,7 @@ def company_day(g, comp, day):
                 continue
             market = data.WAGES[e["role"]] * (0.9 + 0.08 * e["skill"]) * wage_mult(g)
             e["morale"] += 2 if e["wage"] >= market * 0.97 else -2
-            if day - e.get("last_contact", -99) > 30:
+            if day - e.get("last_contact", -99) > 31:     # no contact for over a month
                 e["morale"] -= 1
             e["morale"] = max(0, min(100, e["morale"]))
             if e["morale"] < 40:
