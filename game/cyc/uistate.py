@@ -120,6 +120,9 @@ def _company(g, pid, comp):
     out["_credit_hold"] = co.credit_hold(g, comp)
     from . import commands_stock
     out["_stock"] = commands_stock.overview(g, comp)
+    from . import commands_customer
+    out["_swaps"] = {w["id"]: [o["id"] for o in commands_customer.swap_candidates(g, comp, w)]
+                     for w in comp["workorders"].values() if commands_customer.open_request(w)}
     for r in out["_stock"]:
         r["free"] = commands_stock.free_stock(comp, r["id"])
     from . import commands_workshop as cw, commands_temp as ct, commands_valuation as cv

@@ -5,7 +5,7 @@ import random
 
 from . import company as co
 from . import data
-from .engine import cmd, need, find, parse_day, _open_wo, _set_schedule
+from .engine import cmd, need, find, parse_day, _open_wo, _set_schedule, _date_complaint, GameError
 from .util import c, money, fmt_day, add_workdays, is_workday
 
 RESCHEDULE_CHANCE = 0.012      # per planned work order per working day
@@ -59,8 +59,100 @@ def _ask(g, comp, w, day):
     co.mail(g, comp, cu["name"], "Other %s for %s?" % ("date" if kind == "date" else "time", w["id"]),
             "You planned the %s on %s at %s. %s\n\n%s" % (data.JOBS[w["job"]]["name"], fmt_day(w["scheduled"]), _clock(h), text, cu["contact"]),
             ref=w["id"])
-    g.company_event(comp, c("CUSTOMER REQUEST", "cyan") + " %s asks to move %s to %s %s. Answer with 'reschedule %s accept' or 'reschedule %s decline'." % (
-        cu["name"], w["id"], fmt_day(nd), _clock(nh), w["id"], w["id"]))
+    swap = swap_candidates(g, comp, w)
+    g.company_event(comp, c("CUSTOMER REQUEST", "cyan") + " %s asks to move %s to %s %s. Answer with 'reschedule %s accept' or 'reschedule %s decline'.%s" % (
+        cu["name"], w["id"], fmt_day(nd), _clock(nh), w["id"], w["id"],
+        " %s is planned then and takes as long: you can swap the two ('reschedule %s swap')." % (swap[0]["id"], w["id"]) if swap else ""))
+
+
+# ----------------------------------------------------------------------- swapping two time slots
+def total_hours(g, comp, w, start=None, hour=None):
+    from . import scheduling as sch
+    return sum(h1 - h0 for _, h0, h1 in sch.slots(g, comp, w, start=start, hour=hour))
+
+
+def swap_candidates(g, comp, w):
+    """Work orders planned exactly on the date and time the customer asks for that take as long: they can trade places."""
+    r = open_request(w)
+    if not r or w["scheduled"] is None:
+        return []
+    mine = total_hours(g, comp, w)
+    out = []
+    for o in comp["workorders"].values():
+        if o["id"] == w["id"] or o["status"] != "scheduled" or o["scheduled"] != r["day"] or o.get("start_hour", 0) != r["hour"]:
+            continue
+        if total_hours(g, comp, o) == mine:
+            out.append(o)
+    return out
+
+
+def _try_swap(g, comp, w, o, d1, h1, d2, h2, swap_crew):
+    from . import scheduling as sch
+    if swap_crew:
+        w["crew"], o["crew"] = o["crew"], w["crew"]
+        w["vehicle"], o["vehicle"] = o["vehicle"], w["vehicle"]
+    w["scheduled"], w["start_hour"] = d2, h2
+    o["scheduled"], o["start_hour"] = d1, h1
+    conf = sch.conflicts(g, comp, w) + sch.conflicts(g, comp, o)
+    if conf:
+        w["scheduled"], w["start_hour"] = d1, h1
+        o["scheduled"], o["start_hour"] = d2, h2
+        if swap_crew:
+            w["crew"], o["crew"] = o["crew"], w["crew"]
+            w["vehicle"], o["vehicle"] = o["vehicle"], w["vehicle"]
+    return conf
+
+
+def swap(g, comp, w, o):
+    """Exchange the time slots of two planned work orders, then inform both customers and both crews."""
+    from . import scheduling as sch
+    d1, h1 = w["scheduled"], w.get("start_hour", 0)
+    d2, h2 = o["scheduled"], o.get("start_hour", 0)
+    need(o["status"] == "scheduled", "%s is not planned (it is %s)" % (o["id"], o["status"]))
+    need(d2 >= g.s["day"] and d1 >= g.s["day"], "One of the dates is in the past")
+    need(total_hours(g, comp, w, d2, h2) == total_hours(g, comp, o, d1, h1),
+         "%s and %s do not take the same amount of time, so they cannot simply trade places" % (w["id"], o["id"]))
+    conf = _try_swap(g, comp, w, o, d1, h1, d2, h2, False)
+    crew_swapped = False
+    if conf and data.JOBS[w["job"]]["field"] == data.JOBS[o["job"]]["field"]:
+        # each crew stays in its own time slot and does the other job instead
+        conf2 = _try_swap(g, comp, w, o, d1, h1, d2, h2, True)
+        crew_swapped = not conf2
+        conf = conf2
+    if conf:
+        raise GameError("Cannot swap %s and %s: %s." % (w["id"], o["id"], sch.describe(conf)))
+    r = open_request(w)
+    if r:
+        w["desired"] = d2
+        r["status"] = "accepted"
+        _sat(w, ACCEPT_BONUS)
+    ro = open_request(o)
+    if ro:
+        ro["status"] = "countered"
+    _date_complaint(g, comp, o, d1)
+    for x in (w, o):
+        if x.get("missed"):
+            x["replanned"] = g.s["day"]
+        x["swapped_with"] = (o if x is w else w)["id"]
+    out = []
+    for x, (d, h), extra in ((w, (d2, h2), "as you asked"), (o, (d1, h1), "because another customer needed your time slot")):
+        cu = comp["customers"].get(x["customer"])
+        if cu:
+            co.sent(g, comp, cu["email"], "New appointment for %s" % x["id"],
+                    "Dear %s, our team will now come on %s at %s for the %s (%s). We hope that suits you." % (
+                        cu["contact"], fmt_day(d), _clock(h), data.JOBS[x["job"]]["name"], extra))
+            x["informed"] = True
+        for eid in x["crew"]:
+            emp = comp["employees"].get(eid)
+            if emp and cu:
+                emp["last_contact"] = g.s["day"]
+                co.sent(g, comp, emp["name"], "Change of plan: %s" % x["id"],
+                        "%s at %s, %s is now on %s at %s. Vehicle %s. Contact %s %s." % (
+                            data.JOBS[x["job"]]["name"], cu["street"], cu["city"], fmt_day(d), _clock(h), x["vehicle"] or "-", cu["contact"], cu["phone"]))
+        x["briefed"] = bool(x["crew"])
+        out.append("%s (%s) is now on %s %s" % (x["id"], cu["name"] if cu else "?", fmt_day(d), _clock(h)))
+    return "Swapped: %s.%s Both customers and crews have been informed." % (
+        "; ".join(out), " The crews stay in their own time slot and swap jobs." if crew_swapped else "")
 
 
 def _sat(w, n):
@@ -84,7 +176,7 @@ def reschedule_daily(g, comp, day):
             _ask(g, comp, w, day)
 
 
-@cmd("Work orders & planning", "reschedule <WO> accept|decline|<date> [HH:MM]")
+@cmd("Work orders & planning", "reschedule <WO> accept|decline|swap [WO]|<date> [HH:MM]")
 def cmd_reschedule(g, pid, comp, args, rest):
     """Answer a customer who asked for another date or time: accept, decline, or offer another date and time."""
     need(args, "Usage: reschedule <WO> accept | decline | <date> [HH:MM]")
@@ -95,6 +187,17 @@ def cmd_reschedule(g, pid, comp, args, rest):
         fmt_day(r["day"]), _clock(r["hour"]), w["id"]))
     cu = comp["customers"][w["customer"]]
     what = args[1].lower()
+    if what in ("swap", "exchange", "switch"):
+        cands = swap_candidates(g, comp, w)
+        if len(args) > 2:
+            o = _open_wo(comp, args[2])
+            need(o["scheduled"] == r["day"] and o.get("start_hour", 0) == r["hour"],
+                 "%s is not planned on %s %s, the time the customer asks for" % (o["id"], fmt_day(r["day"]), _clock(r["hour"])))
+        else:
+            need(cands, "No work order is planned on %s %s that takes as long as %s, so there is nothing to swap with." % (
+                fmt_day(r["day"]), _clock(r["hour"]), w["id"]))
+            o = cands[0]
+        return swap(g, comp, w, o)
     if what in ("decline", "no", "refuse"):
         r["status"] = "declined"
         _sat(w, -DECLINE_PENALTY)
@@ -109,7 +212,13 @@ def cmd_reschedule(g, pid, comp, args, rest):
         d = parse_day(args[1], g.s["day"])
         h = sch.parse_time(args[2]) if len(args) > 2 else r["hour"]
         bonus = 0 if (d, h) != (r["day"], r["hour"]) else ACCEPT_BONUS
-    msg = _set_schedule(g, comp, w, d, h)          # raises when the crew or van is busy then (and settles the request)
+    try:
+        msg = _set_schedule(g, comp, w, d, h)      # raises when the crew or van is busy then (and settles the request)
+    except GameError as e:
+        cands = swap_candidates(g, comp, w) if (d, h) == (r["day"], r["hour"]) else []
+        if cands:
+            raise GameError("%s %s is planned then and takes as long: swap the two with 'reschedule %s swap'." % (str(e), cands[0]["id"], w["id"]))
+        raise
     if r["status"] == "open":                       # same date and time as already planned
         r["status"] = "accepted"
         _sat(w, ACCEPT_BONUS)

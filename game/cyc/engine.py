@@ -1213,8 +1213,22 @@ def _set_schedule(g, comp, w, d, h):
     if changed:
         from . import commands_customer
         commands_customer.schedule_changed(w, d, h)
+    late = _date_complaint(g, comp, w, d) if changed else days_too_late(d, co.wanted_day(w))
+    if changed and w.get("missed"):
+        w["replanned"] = g.s["day"]          # the missed days are dealt with
+    w["scheduled"] = d
+    w["start_hour"] = h
+    w["status"] = "scheduled"
+    if changed:
+        w["informed"] = False
+        w["briefed"] = False
+    return _schedule_message(g, comp, w, d, h, late)
+
+
+def _date_complaint(g, comp, w, d):
+    """A customer complains when you plan more than a month after the date they asked for. Returns the days too late."""
     late = days_too_late(d, co.wanted_day(w))
-    if changed and late and w.get("date_complained") != d:
+    if late and w.get("date_complained") != d:
         # more than a month after the date the customer asked for: they complain
         w["date_complained"] = d
         w["sat_adjust"] = w.get("sat_adjust", 0) - 5
@@ -1225,14 +1239,11 @@ def _set_schedule(g, comp, w, d, h):
                     "Please plan it sooner.\n\n%s" % (fmt_day(d), fmt_day(co.wanted_day(w)), late, cu["contact"]), ref=w["id"])
             g.company_event(comp, c("COMPLAINT", "yellow") + " %s complains: %s is planned %s, more than a month after the date they asked for (%s)." % (
                 cu["name"], w["id"], fmt_day(d), fmt_day(co.wanted_day(w))))
-    if changed and w.get("missed"):
-        w["replanned"] = g.s["day"]          # the missed days are dealt with
-    w["scheduled"] = d
-    w["start_hour"] = h
-    w["status"] = "scheduled"
-    if changed:
-        w["informed"] = False
-        w["briefed"] = False
+    return late
+
+
+def _schedule_message(g, comp, w, d, h, late):
+    from . import scheduling as sch
     sl = sch.slots(g, comp, w)
     msg = "%s scheduled %s %s until %s %s (%d working hours)." % (
         w["id"], fmt_day(d), sch.clock(h), fmt_day(sl[-1][0]) if sl else "?", sch.clock(sl[-1][2]) if sl else "", sum(x[2] - x[1] for x in sl))

@@ -876,6 +876,45 @@ class CustomerContact(unittest.TestCase):
         self.assertEqual(w["scheduled"], add_workdays(g.s["day"], 5))
         return w
 
+    def test_swap_time_slots_with_another_work_order(self):
+        from cyc import company as co
+        from cyc.util import add_workdays
+        g, pid, comp = self._game(23)
+        reqs = list(comp["requests"].values())
+        req = reqs[0]
+        tech = next(e for e in comp["employees"].values() if e["role"] == "technician")
+        other_cu = co.random_customer(g, comp)
+        w1 = co.create_workorder(g, comp, req["customer"], req["job"], req.get("model"), req.get("qty", 1), 1500, g.s["day"] + 10)
+        w2 = co.create_workorder(g, comp, other_cu["id"], req["job"], req.get("model"), req.get("qty", 1), 1500, g.s["day"] + 10)
+        for w, plus in ((w1, 5), (w2, 8)):
+            run(g, pid, "assign %s %s" % (w["id"], tech["id"]))
+            run(g, pid, "schedule %s +%d 08:00" % (w["id"], plus))
+        d1, d2 = w1["scheduled"], w2["scheduled"]
+        self.assertEqual((d1, d2), (add_workdays(g.s["day"], 5), add_workdays(g.s["day"], 8)))
+        # the customer of w1 asks for exactly the time of w2
+        w1["resched"] = {"status": "open", "kind": "date", "day": d2, "hour": 0, "why": "we are away", "asked": g.s["day"], "old_day": d1, "old_hour": 0}
+        from cyc import commands_customer as cc
+        self.assertEqual([o["id"] for o in cc.swap_candidates(g, comp, w1)], [w2["id"]])
+        self.assertIn("reschedule %s swap" % w1["id"], run(g, pid, "reschedule %s accept" % w1["id"]))
+        outbox = len(comp["outbox"])
+        out = run(g, pid, "reschedule %s swap" % w1["id"])
+        self.assertIn("Swapped", out)
+        self.assertEqual((w1["scheduled"], w2["scheduled"]), (d2, d1))
+        self.assertEqual(w1["resched"]["status"], "accepted")
+        sent = comp["outbox"][outbox:]
+        subjects = " | ".join(m["subject"] for m in sent)
+        self.assertEqual(sum(1 for m in sent if m["subject"].startswith("New appointment")), 2, "both customers informed: " + subjects)
+        self.assertEqual(sum(1 for m in sent if m["subject"].startswith("Change of plan")), len(w1["crew"]) + len(w2["crew"]), "the crew of both jobs is informed: " + subjects)
+        self.assertTrue(w1["informed"] and w2["informed"] and w1["briefed"] and w2["briefed"])
+        # a job that takes longer cannot simply trade places
+        w3 = co.create_workorder(g, comp, other_cu["id"], req["job"], req.get("model"), req.get("qty", 1), 1500, g.s["day"] + 10)
+        w3["hours_total"] = w1["hours_total"] * 3 + 8
+        run(g, pid, "assign %s %s" % (w3["id"], tech["id"]))
+        run(g, pid, "schedule %s +12 08:00" % w3["id"])
+        w1["resched"] = {"status": "open", "kind": "date", "day": w3["scheduled"], "hour": 0, "why": "x", "asked": g.s["day"], "old_day": w1["scheduled"], "old_hour": 0}
+        self.assertEqual(cc.swap_candidates(g, comp, w1), [])
+        self.assertIn("same amount of time", run(g, pid, "reschedule %s swap %s" % (w1["id"], w3["id"])))
+
     def test_customer_asks_for_another_date(self):
         from cyc import commands_customer as cc
         g, pid, comp = self._game()
