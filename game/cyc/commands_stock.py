@@ -75,11 +75,12 @@ def reorder(g, comp, sup=None, only=None):
 
 
 def daily(g, comp, day):
-    """Automatic reordering, when switched on."""
+    """Automatic reordering, when switched on; companies looking for discontinued products you still have."""
     state(comp)
     if comp["stock_auto"]:
         for msg in reorder(g, comp):
             g.company_event(comp, c("STOCK", "cyan") + " " + msg)
+    wanted_daily(g, comp, day)
 
 
 @cmd("Purchasing", "stock [min <product> <n> | order [<product> [qty]] [supplier=..] | auto on|off]", aliases=("stockroom", "warehouse"))
@@ -161,6 +162,76 @@ def stock_offer(g, comp, mid):
     return o
 
 
+# companies that need a product that is no longer made (to repair or extend an old installation)
+WANTED_CHANCE = 0.12        # per discontinued product in stock, per working day
+WANTED_DAYS = 5             # working days a request stays open
+SEEKERS = ["Service & Repair", "Maintenance", "Installations", "Facility Services", "Technics"]
+
+
+def wanted_daily(g, comp, day):
+    import random
+    from . import company as co
+    from .util import add_workdays, business_name
+    reqs = comp.setdefault("wanted", {})
+    for w in reqs.values():
+        if w["status"] == "open" and day > w["until"]:
+            w["status"] = "expired"
+    for mid, have in list(comp["inventory"].items()):
+        m = g.s["world"]["products"].get(mid)
+        if not m or m["status"] != "discontinued" or free_stock(comp, mid) <= 0:
+            continue
+        if any(w["product"] == mid and w["status"] == "open" for w in reqs.values()) or random.random() >= WANTED_CHANCE:
+            continue
+        qty = min(free_stock(comp, mid), random.choice([1, 1, 1, 2, 2, 3, 4]))
+        # scarce parts: they pay close to, or even above, the last price it was sold for
+        unit = round(m["cost"] * random.uniform(0.75, 1.3), 2)
+        wid = g.new_id("WR")
+        name = "%s %s" % (business_name().split()[0], random.choice(SEEKERS))
+        reqs[wid] = {"id": wid, "product": mid, "name": m["name"], "qty": qty, "unit": unit, "buyer": name,
+                     "city": random.choice(list(data.CITIES)), "asked": day, "until": add_workdays(day, WANTED_DAYS), "status": "open"}
+        co.mail(g, comp, name, "Looking for %s" % m["name"],
+                "We have to repair an installation with a %s, which is no longer made. We heard you may still have some. "
+                "We would buy %d at %s each. (sellwanted %s)" % (m["name"], qty, money(unit), wid), ref=wid)
+        g.company_event(comp, c("WANTED", "cyan") + " %s is looking for %d x %s (discontinued) and offers %s each. Sell with 'sellwanted %s' before %s." % (
+            name, qty, m["name"], money(unit), wid, fmt_day(reqs[wid]["until"])))
+
+
+@cmd("Purchasing", "wanted | sellwanted <WR> [qty]", aliases=("lookingfor",))
+def cmd_wanted(g, pid, comp, args, rest):
+    """Companies looking for discontinued products that you still have in stock."""
+    reqs = [w for w in comp.setdefault("wanted", {}).values() if w["status"] == "open"]
+    rows = [[w["id"], w["buyer"], w["name"], w["qty"], money(w["unit"]), comp["inventory"].get(w["product"], 0), fmt_day(w["until"])] for w in reqs]
+    return (table(["Id", "Company", "Looking for", "Qty", "Per unit", "You have", "Until"], rows) if rows else
+            "Nobody is looking for parts right now. When a product you have in stock is discontinued, companies that still need it will ask.") + \
+        "\nsellwanted <id> [qty]"
+
+
+@cmd("Purchasing", "sellwanted <WR> [qty]")
+def cmd_sellwanted(g, pid, comp, args, rest):
+    """Sell a discontinued product to a company that is looking for it."""
+    need(args, "Usage: sellwanted <WR> [qty]")
+    w = find(comp.setdefault("wanted", {}), args[0], "request")
+    need(w["status"] == "open", "That request is %s" % w["status"])
+    free = free_stock(comp, w["product"])
+    need(free > 0, "You have no free %s in stock any more" % w["name"])
+    qty = min(w["qty"], free)
+    if len(args) > 1 and args[1].isdigit():
+        qty = int(args[1])
+    need(1 <= qty <= min(w["qty"], free), "They want %d and you can sell %d; sell 1 to %d" % (w["qty"], free, min(w["qty"], free)))
+    from . import company as co
+    total = round(w["unit"] * qty, 2)
+    comp["inventory"][w["product"]] -= qty
+    cu = next((x for x in comp["customers"].values() if x["name"] == w["buyer"]), None) or \
+        co.add_customer(g, comp, w["buyer"], "business", w["city"], notes="Bought discontinued parts from you")
+    inv = co.create_invoice(g, comp, cu["id"], total, "%d x %s (discontinued, from stock)" % (qty, w["name"]))
+    w["qty"] -= qty
+    w["sold"] = w.get("sold", 0) + qty
+    if w["qty"] <= 0 or free - qty <= 0:
+        w["status"] = "sold"
+    return "Sold %d x %s to %s for %s + VAT (invoice %s). %d left in stock." % (
+        qty, w["name"], w["buyer"], money(total), inv["id"], comp["inventory"][w["product"]])
+
+
 def free_stock(comp, mid):
     return max(0, comp["inventory"].get(mid, 0) - reserved(comp).get(mid, 0))
 
@@ -182,9 +253,11 @@ def cmd_sellstock(g, pid, comp, args, rest):
     total = round(o["unit"] * qty, 2)
     why = {"eol": "it is end of life", "discontinued": "it is discontinued"}.get(o["status"], "it is second hand stock")
     if not (len(args) > 1 and args[-1].lower() in ("accept", "yes", "sell")):
+        seekers = [w for w in comp.get("wanted", {}).values() if w["product"] == m["id"] and w["status"] == "open"]
         return ("%s offers %s per unit for %s (new %s; less because %s): %d x = %s excl. VAT. "
-                "Accept with: sellstock %s %d accept (the offer is valid today)." % (
-                    o["buyer"], money(o["unit"]), m["name"], money(o["base"]), why, qty, money(total), m["id"], qty))
+                "Accept with: sellstock %s %d accept (the offer is valid today).%s" % (
+                    o["buyer"], money(o["unit"]), m["name"], money(o["base"]), why, qty, money(total), m["id"], qty,
+                    "".join(" %s is looking for %d and pays %s each: sellwanted %s." % (w["buyer"], w["qty"], money(w["unit"]), w["id"]) for w in seekers)))
     comp["inventory"][m["id"]] = have - qty
     from . import company as co
     taxes = co.taxes

@@ -1329,6 +1329,45 @@ class WorkshopStockTempsValuation(unittest.TestCase):
         self.assertLess(o2["unit"], o["unit"])
         self.assertIn("You can sell 1 to 2", run(g, pid, "sellstock %s 5" % m["id"]))
 
+    def test_companies_looking_for_discontinued_items(self):
+        from cyc import commands_stock as cs
+        g, pid, comp = self._game(35)
+        m = next(x for x in g.s["world"]["products"].values() if x["status"] == "active")
+        comp["inventory"][m["id"]] = 5
+        m["status"] = "discontinued"
+        saved = cs.WANTED_CHANCE
+        cs.WANTED_CHANCE = 1.0
+        try:
+            for _ in range(3):
+                run(g, pid, "end")
+        finally:
+            cs.WANTED_CHANCE = saved
+        reqs = [w for w in comp["wanted"].values() if w["status"] == "open"]
+        self.assertEqual(len(reqs), 1, "one open request per product at a time")
+        w = reqs[0]
+        self.assertIn(w["id"], run(g, pid, "wanted"))
+        self.assertIn("is looking for", run(g, pid, "sellstock %s" % m["id"]))
+        self.assertTrue(any("Looking for" in x["subject"] for x in comp["inbox"]))
+        # they pay much more than a stock buyer for a discontinued product
+        self.assertGreater(w["unit"], cs.stock_offer(g, comp, m["id"])["unit"])
+        invoices = len(comp["invoices"])
+        qty = w["qty"]
+        out = run(g, pid, "sellwanted %s" % w["id"])
+        self.assertIn("Sold %d x" % qty, out)
+        self.assertEqual(comp["inventory"][m["id"]], 5 - qty)
+        self.assertEqual(len(comp["invoices"]), invoices + 1)
+        self.assertEqual(w["status"], "sold")
+        self.assertIn("is sold", run(g, pid, "sellwanted %s" % w["id"]))
+        # active products do not get such requests
+        m2 = next(x for x in g.s["world"]["products"].values() if x["status"] == "active")
+        comp["inventory"][m2["id"]] = 3
+        cs.WANTED_CHANCE = 1.0
+        try:
+            run(g, pid, "end")
+        finally:
+            cs.WANTED_CHANCE = saved
+        self.assertFalse(any(x["product"] == m2["id"] for x in comp["wanted"].values()))
+
     def test_temp_from_agency(self):
         from cyc import commands_temp as ct
         g, pid, comp = self._game(33)

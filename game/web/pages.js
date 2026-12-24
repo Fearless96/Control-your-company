@@ -625,6 +625,9 @@ route(/^\/stock$/, () => {
       (r.status === 'discontinued' ? '' : `<button class="btn sm" data-ord="${r.id}" data-q="${Math.max(1, r.short)}">Order</button> `) + (r.free > 0 ? `<button class="btn sm ${r.status === 'active' ? '' : 'orange'}" data-sellst="${r.id}">Sell</button>` : '')])),
       { empty: 'Your stock room is empty. Use Add product to keep a product in stock, or buy products under Purchasing.' })}</div>
     <p class="small muted">Sell stock you do not need, such as end-of-life systems, to a stock buyer with Sell: you get less than the new price, and much less for discontinued products. Reserved is what open work orders still need and have not ordered yet. When you order materials for a work order, systems are taken from stock first. Set a minimum to keep a product in stock: the shortfall is minimum + reserved - in stock - on order.</p>
+    ${(() => { const wr = vals(c.wanted || {}).filter((w) => w.status === 'open'); return wr.length ? `<div class="panel"><h2>Companies looking for discontinued products</h2>${table(['Company', 'Looking for', 'Qty', 'Per unit', 'You have', 'Until', ''], wr.map((w) => { const r = rows.find((x) => x.id === w.product); const free = r ? r.free : 0;
+      return tr([`<b>${esc(w.buyer)}</b>`, esc(w.name), { r: w.qty }, { r: money(w.unit) }, { r: free }, esc(fmtDay(w.until)), free > 0 ? `<button class="btn sm primary" data-sellwr="${w.id}" data-max="${Math.min(free, w.qty)}">Sell ${Math.min(free, w.qty)} for ${money(w.unit * Math.min(free, w.qty))}</button>` : '<span class="small muted">none free</span>']); }))}
+      <p class="small muted">These products are no longer made, so companies that need them for repairs pay a good price. They are invoiced like a normal customer.</p></div>` : ''; })()}
     <div class="panel"><h2>Tools in the workshop</h2>${table(['Tool', 'You have', 'Price', ''], Object.entries(c.tools).filter(([, n]) => n > 0).map(([k, n]) => tr([esc((ST.tools[k] || {}).name || k), { r: n }, { r: money((ST.tools[k] || {}).price || 0) }, `<button class="btn sm" data-tool="${k}">Order more</button>`])), { empty: 'No tools.' })}</div>`;
   const supOpts = Object.entries(ST.suppliers).filter(([, s]) => s.sells === 'products').map(([k, s]) => [k, s.name]);
   $$('[data-min]', pc).forEach((inp) => { inp.onchange = () => run(`stock min ${inp.dataset.min} ${Math.max(0, parseInt(inp.value, 10) || 0)}`); });
@@ -635,12 +638,14 @@ route(/^\/stock$/, () => {
     if (v) run(`stock order ${r.id} ${v.qty}${supArg(v)}`);
   }; });
   $$('[data-tool]', pc).forEach((b) => { b.onclick = async () => { const v = await form('Order ' + ST.tools[b.dataset.tool].name, [{ name: 'qty', label: 'Quantity', type: 'number', value: 1, min: 1 }], 'Order'); if (v) run(`buy tool ${b.dataset.tool} ${v.qty}`); }; });
+  $$('[data-sellwr]', pc).forEach((b) => { b.onclick = () => run(`sellwanted ${b.dataset.sellwr} ${b.dataset.max}`); });
   $$('[data-sellst]', pc).forEach((b) => { b.onclick = async () => {
     const r = rows.find((x) => x.id === b.dataset.sellst);
     const got = await run(`sellstock ${r.id} ${r.free}`, { show: 'none' }); if (!got) return;
     const o = (co().stock_offers || {})[r.id]; if (!o) return;
+    const seek = vals(co().wanted || {}).filter((w) => w.product === r.id && w.status === 'open');
     const v = await form('Sell ' + r.name + ' from stock', [{ name: 'qty', label: `Quantity (max ${r.free})`, type: 'number', value: r.free, min: 1, max: r.free }], 'Sell',
-      `<b>${esc(o.buyer)}</b> offers <b>${money(o.unit)}</b> per unit (new ${money(o.base)}${o.status === 'eol' ? ', less because it is end of life' : o.status === 'discontinued' ? ', much less because it is discontinued' : ''}). The offer is valid today.${r.reserved ? `<br>${r.reserved} unit(s) are reserved for work orders and are not sold.` : ''}`);
+      `${seek.map((w) => `<b>${esc(w.buyer)}</b> is looking for ${w.qty} and pays <b>${money(w.unit)}</b> each: use the list below the products.<br>`).join('')}<b>${esc(o.buyer)}</b> offers <b>${money(o.unit)}</b> per unit (new ${money(o.base)}${o.status === 'eol' ? ', less because it is end of life' : o.status === 'discontinued' ? ', much less because it is discontinued' : ''}). The offer is valid today.${r.reserved ? `<br>${r.reserved} unit(s) are reserved for work orders and are not sold.` : ''}`);
     if (v) run(`sellstock ${r.id} ${Math.min(r.free, Math.max(1, +v.qty))} accept`);
   }; });
   if ($('#orderShort')) $('#orderShort').onclick = async () => { const v = await form('Order everything below minimum', [{ name: 'sup', label: 'Supplier', type: 'select', options: [['', 'Automatic: standard wholesaler, or the fastest'], ...supOpts] }], 'Order', short.map((r) => `${esc(r.name)} x${r.short}`).join('<br>')); if (v) run(`stock order${supArg(v)}`); };
