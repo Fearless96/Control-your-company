@@ -1537,6 +1537,39 @@ class RevokeInvalidComplaints(unittest.TestCase):
         self.assertTrue(any(m["subject"].startswith("Complaint withdrawn") for m in c2["inbox"]))
 
 
+class DiscontinuedSupplierStock(unittest.TestCase):
+    def test_buy_discontinued_while_a_supplier_has_stock(self):
+        from cyc import supply
+        random.seed(53)
+        g = Game(mode="single")
+        pid = g.add_player("P")
+        g.connected = {pid}
+        g.create_company_for(pid, "Last Stock BV", "electrical", "Brightwater")
+        comp = g.active(pid)
+        m = next(x for x in g.s["world"]["products"].values() if x["status"] == "active")
+        m["status"], m["discontinue_day"] = "discontinued", g.s["day"] - 10
+        sups = supply.product_suppliers()
+        for sup in sups:
+            e = supply.entry(g, sup, m)
+            e["carry"], e["stock"] = False, 0
+        e = supply.entry(g, sups[0], m)
+        e["carry"], e["stock"] = True, 5
+        self.assertEqual(supply.left(g, m), 5)
+        out = run(g, pid, "buy product %s 3" % m["id"])
+        self.assertIn("Ordered", out)
+        self.assertEqual(e["stock"], 2)
+        out = run(g, pid, "stock order %s 2" % m["id"])
+        self.assertIn("Ordered", out)
+        self.assertEqual(supply.left(g, m), 0)
+        out = run(g, pid, "buy product %s 1" % m["id"])
+        self.assertIn("no supplier has it in stock", out)
+        self.assertIn(m["id"], json.dumps(__import__("cyc.uistate", fromlist=["x"]).snapshot(g, pid)["world"]["products"]))    # still listed (recently discontinued)
+        # a discontinued product is not refilled
+        for _ in range(5):
+            run(g, pid, "end")
+        self.assertEqual(supply.left(g, m), 0)
+
+
 class GameWindow(unittest.TestCase):
     """The game window: a local web server that runs the same game commands."""
 

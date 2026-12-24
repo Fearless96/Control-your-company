@@ -38,9 +38,15 @@ def entry(g, sup, m):
         if f and not specialist(sup, m):
             carry = False
         else:
-            carry = random.random() < _spec(sup)["carry"] and m["status"] != "discontinued"
+            carry = random.random() < _spec(sup)["carry"]
         t = _target(m, sup)
-        e = {"carry": carry, "stock": random.randint(0, t) if carry else 0, "target": t, "refill": None}
+        stock = random.randint(0, t) if carry else 0
+        if m["status"] == "discontinued":
+            # no longer made: what is left on the shelf runs out over about half a year
+            gone = max(0, g.s["day"] - (m.get("discontinue_day") or 0))
+            stock = int(stock * max(0.0, 1 - gone / 180.0))
+            carry = carry and stock > 0
+        e = {"carry": carry, "stock": stock, "target": t, "refill": None}
         st[m["id"]] = e
     return e
 
@@ -78,6 +84,26 @@ def take(g, sup, m, qty):
 def _plan_refill(g, sup, m, e):
     if e["carry"] and e["refill"] is None and e["stock"] < max(1, e["target"] // 2) and m["status"] != "discontinued":
         e["refill"] = g.s["day"] + int(factory_lead(sup, m) * 1.4) + random.randint(0, 3)
+
+
+def left(g, m):
+    """Units of a discontinued product still on the shelves of the suppliers."""
+    return sum(entry(g, sup, m)["stock"] for sup in product_suppliers() if entry(g, sup, m)["carry"])
+
+
+def can_order(g, m, qty=1):
+    """Active products can always be ordered; discontinued ones while a supplier still has qty on the shelf."""
+    if m["status"] != "discontinued":
+        return True
+    return any(o["days"] is not None for o in options(g, m, qty))
+
+
+def no_stock_msg(g, m):
+    succ = None
+    from . import world
+    succ = world.successor(g, m)
+    return "%s is discontinued and no supplier has it in stock any more.%s" % (
+        m["name"], (" Successor: %s [%s]." % (succ["name"], succ["id"])) if succ else "")
 
 
 def options(g, m, qty):

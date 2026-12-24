@@ -164,8 +164,12 @@ def snapshot(g, pid):
                           "hq": x["hq"], "fields": x["fields"], "reputation": round(x["reputation"]),
                           "staff": len(x["employees"]), "value": round(co.valuation(g, x)),
                           "mine": x["owner"] == pid})
-    products = {k: dict(m, _price=world.product_price(g, m)) for k, m in w["products"].items()
-                if m["status"] != "discontinued" or day - (m.get("discontinue_day") or 0) < 120}
+    from . import supply
+    products = {}
+    for k, m in w["products"].items():
+        left = supply.left(g, m) if m["status"] == "discontinued" else None
+        if m["status"] != "discontinued" or left or day - (m.get("discontinue_day") or 0) < 120:
+            products[k] = dict(m, _price=world.product_price(g, m), _left=left)
     ws = bank.world_state(g)
     market = [{"id": b["id"], "name": b["name"], "fields": b.get("fields", []), "city": b.get("city"),
                "asking": b.get("asking"), "staff": len(b.get("employees", {})), "reputation": b.get("reputation")}

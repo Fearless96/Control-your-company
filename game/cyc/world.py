@@ -223,7 +223,7 @@ def world_day(g, day):
         if m["status"] == "eol" and day >= m["discontinue_day"]:
             m["status"] = "discontinued"
             succ = successor(g, m)
-            g.news(c("DISCONTINUED", "red") + " %s (%s) can no longer be ordered.%s" % (
+            g.news(c("DISCONTINUED", "red") + " %s (%s) is no longer made: suppliers sell their last stock.%s" % (
                 m["name"], data.CATEGORIES[m["category"]]["name"],
                 " Successor: %s [%s]" % (succ["name"], succ["id"]) if succ else ""))
     for cat, info in data.CATEGORIES.items():

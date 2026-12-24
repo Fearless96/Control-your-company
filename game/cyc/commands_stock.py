@@ -57,9 +57,14 @@ def reorder(g, comp, sup=None, only=None):
     for r in overview(g, comp):
         if r["short"] <= 0 or (only and r["id"] != only):
             continue
+        m = g.s["world"]["products"][r["id"]]
         if r["status"] == "discontinued":
-            out.append("%s is discontinued and cannot be ordered any more." % r["name"])
-            continue
+            from . import supply
+            if not supply.can_order(g, m, r["short"]):
+                if not only and supply.left(g, m) == 0:
+                    continue                    # nothing left anywhere: nothing to report every day
+                out.append(supply.no_stock_msg(g, m))
+                continue
         if credit_hold(g, comp):
             out.append("The wholesaler refuses to deliver: credit hold.")
             break
@@ -110,7 +115,8 @@ def cmd_stock(g, pid, comp, args, rest):
             if len(args) >= 3:
                 qty = int(args[2])
                 need(1 <= qty <= 50, "Quantity 1-50")
-                need(m["status"] != "discontinued", "That product is discontinued")
+                from . import supply
+                need(supply.can_order(g, m, qty), supply.no_stock_msg(g, m))
                 need(not credit_hold(g, comp), "Wholesaler refuses: credit hold")
                 po = _make_po(g, comp, "product", m["id"], qty, world.product_price(g, m) * qty, m["lead"], m["name"], bill=True, sup=sup)
                 return "Ordered %s x%d for stock from %s (%s), %s excl. VAT, expected %s." % (

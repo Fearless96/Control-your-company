@@ -1374,10 +1374,11 @@ def cmd_order(g, pid, comp, args, rest):
             comp["inventory"][m["id"]] -= w["qty"]
             from_stock = True
         else:
-            if m["status"] == "discontinued":
+            from . import supply
+            if not supply.can_order(g, m, w["qty"]):
                 succ = world.successor(g, m)
-                raise GameError("Wholesaler: %s is discontinued and cannot be ordered. Switch the work order to e.g. %s with 'model %s %s' (and let the customer know)." % (
-                    m["name"], succ["name"], w["id"], succ["id"]))
+                raise GameError("%s is discontinued and no supplier has %d in stock any more. Switch the work order to e.g. %s with 'model %s %s' (and let the customer know)." % (
+                    m["name"], w["qty"], succ["name"], w["id"], succ["id"]))
             item = m["id"]
             name = "%s x%d + materials" % (m["name"], w["qty"])
             cost += world.product_price(g, m) * w["qty"]
@@ -1453,7 +1454,8 @@ def cmd_model(g, pid, comp, args, rest):
     need(not w["po"] and not w["materials_ready"], "Materials are already ordered")
     m = find(g.s["world"]["products"], args[1], "product")
     need(m["category"] == data.JOBS[w["job"]]["system"], "That product does not fit this job")
-    need(m["status"] != "discontinued", "That product is discontinued too")
+    from . import supply
+    need(supply.can_order(g, m, w["qty"]) or comp["inventory"].get(m["id"], 0) >= w["qty"], supply.no_stock_msg(g, m))
     w["model"] = m["id"]
     cu = comp["customers"][w["customer"]]
     co.sent(g, comp, cu["email"], "Change of system %s" % w["id"], "We will install a %s instead, same price." % m["name"])
@@ -1563,10 +1565,13 @@ def cmd_shop(g, pid, comp, args, rest):
         cat = args[1].lower() if len(args) > 1 else None
         need(cat is None or cat in data.CATEGORIES, "Categories: %s" % ", ".join(data.CATEGORIES))
         rows = []
+        from . import supply
         for m in sorted(g.s["world"]["products"].values(), key=lambda m: (m["category"], m["brand"], m["gen"])):
-            if (cat and m["category"] != cat) or m["status"] == "discontinued":
+            if (cat and m["category"] != cat) or (m["status"] == "discontinued" and not supply.left(g, m)):
                 continue
-            st = "active" if m["status"] == "active" else c("EOL %s" % fmt_day(m["discontinue_day"])[4:], "yellow")
+            st = "active" if m["status"] == "active" else \
+                c("discontinued, last %d at suppliers" % supply.left(g, m), "red") if m["status"] == "discontinued" else \
+                c("EOL %s" % fmt_day(m["discontinue_day"])[4:], "yellow")
             rows.append([m["id"], m["name"], data.CATEGORIES[m["category"]]["name"], money(world.product_price(g, m)),
                          "%d days" % m["lead"], st, comp["inventory"].get(m["id"], 0)])
         return table(["Id", "Model", "Category", "Price", "Lead", "Status", "Stock"], rows) + "\nbuy product <id> [qty]  (stock)  |  categories: " + ", ".join(data.CATEGORIES)
@@ -1603,7 +1608,8 @@ def cmd_buy(g, pid, comp, args, rest):
             v["name"], vid, money(po["cost"]), fmt_day(po["promised"]), money(po["pay_on_delivery"]))
     if kind == "product":
         m = find(g.s["world"]["products"], key, "product")
-        need(m["status"] != "discontinued", "That product is discontinued")
+        from . import supply
+        need(supply.can_order(g, m, qty), supply.no_stock_msg(g, m))
         need(not credit_hold(g, comp), "Wholesaler refuses: credit hold")
         sup = _supplier_arg(kv, "products")
         po = _make_po(g, comp, "product", m["id"], qty, world.product_price(g, m) * qty, m["lead"], m["name"], bill=True, sup=sup)

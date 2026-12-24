@@ -407,7 +407,7 @@ route(/^\/wo\/(WO\d+)$/, (id) => {
         const on = w.crew.includes(e.id); const other = e._busy.filter((x) => x !== id);
         return `<label class="${on ? 'on' : ''}"><input type="checkbox" data-crew="${e.id}" ${on ? 'checked' : ''}><span><b>${esc(e.name)}</b><br><span class="small muted">${esc(e.role)} · ${stars(e.skill)}</span></span><span class="small ${other.length ? 't-yellow' : 'muted'}">${e.training ? 'training' : e.status !== 'active' ? esc(e.status) : other.length ? `<span title="${esc(other.join(', '))}">${other.slice(0, 3).join(', ')}${other.length > 3 ? ` +${other.length - 3} more` : ''}</span>` : 'free'}</span></label>`;
       }).join('')}</div>
-      ${m ? `<div class="section-title">System</div><div class="flex"><select id="woModel">${vals(S.world.products).filter((p) => p.category === m.category && p.status !== 'discontinued').map((p) => `<option value="${p.id}" ${p.id === w.model ? 'selected' : ''}>${esc(p.name)} - ${money(p._price)}</option>`).join('')}</select><button class="btn" id="woModelBtn">Change</button></div>` : ''}
+      ${m ? `<div class="section-title">System</div><div class="flex"><select id="woModel">${vals(S.world.products).filter((p) => p.category === m.category && (p.status !== 'discontinued' || p._left >= w.qty || p.id === m.id)).map((p) => `<option value="${p.id}" ${p.id === w.model ? 'selected' : ''}>${esc(p.name)} - ${money(p._price)}</option>`).join('')}</select><button class="btn" id="woModelBtn">Change</button></div>` : ''}
       </div>` : ''}
       <div class="map-box">${miniCityMap(cu)}</div></div></div>`;
   $$('[data-crew]', pc).forEach((cb) => { cb.onchange = () => run(cb.checked ? `assign ${id} +${cb.dataset.crew}` : `unassign ${id} ${cb.dataset.crew}`); });
@@ -566,10 +566,10 @@ route(/^\/purchasing$/, () => {
   const supOpts = (kind) => Object.entries(ST.suppliers).filter(([, s]) => s.sells === kind).map(([k, s]) => `<option value="${k}">${esc(s.name)}</option>`).join('');
   if (tab === 'products') {
     const cat = PREF.get('shop-cat', '');
-    const list = sortBy(vals(S.world.products).filter((m) => m.status !== 'discontinued' && (!cat || m.category === cat)), (m) => m.category + m.name);
+    const list = sortBy(vals(S.world.products).filter((m) => (m.status !== 'discontinued' || m._left > 0) && (!cat || m.category === cat)), (m) => (m.status === 'discontinued' ? '1' : '0') + m.category + m.name);
     body = `<div class="toolbar"><select id="catSel" style="max-width:260px"><option value="">All systems</option>${Object.entries(ST.categories).map(([k, v]) => `<option value="${k}" ${k === cat ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select><span class="small muted">Every supplier has its own stock: Buy shows who has it on the shelf and how fast they deliver.</span></div>
       <div class="panel flush">${table(['Model', 'System', 'Brand', 'Price', 'Factory lead', 'Status', 'In stock', ''], list.map((m) => tr([`<b>${esc(m.name)}</b> <span class="muted small">${m.id}</span>`, esc(ST.categories[m.category].name), esc(m.brand), { r: money(m._price) }, m.lead + ' days',
-        m.status === 'eol' ? badge('warning', 'end of life ' + fmtDay(m.discontinue_day)) : badge('active'), c.inventory[m.id] || 0, `<button class="btn sm" data-buy="product ${m.id}">Buy</button>`])))}</div>`;
+        m.status === 'eol' ? badge('warning', 'end of life ' + fmtDay(m.discontinue_day)) : m.status === 'discontinued' ? badge('lost', `discontinued · last ${m._left} at suppliers`) : badge('active'), c.inventory[m.id] || 0, `<button class="btn sm" data-buy="product ${m.id}">Buy</button>`])))}</div>`;
   } else if (tab === 'tools') {
     body = `<div class="toolbar"><span class="small muted">Supplier:</span><select id="supSel" style="max-width:240px">${supOpts('tools')}</select></div><div class="panel flush">${table(['Tool', 'Price', 'Delivery', 'Rent / day', 'You have', ''], Object.entries(ST.tools).map(([k, t]) => tr([`<b>${esc(t.name)}</b>`, { r: money(t.price) }, t.days + ' days', { r: money(t.rent) }, { r: c.tools[k] || 0 }, `<button class="btn sm" data-buy="tool ${k}">Buy</button> <button class="btn sm" data-rentt="${k}">Rent</button>`])))}</div>${rentalsPanel(c)}`;
   } else if (tab === 'vehicles') {
@@ -612,7 +612,7 @@ route(/^\/stock$/, () => {
   const short = rows.filter((r) => r.short > 0);
   const value = rows.reduce((a, r) => a + r.value, 0);
   const pc = page('Stock room', `<button class="btn" id="addStock">＋ Add product</button>${short.length ? `<button class="btn primary" id="orderShort">Order shortfall (${short.length})</button>` : ''}`);
-  const status = (r) => (r.status === 'discontinued' ? badge('lost', 'discontinued') : r.short > 0 ? badge('warning', 'order ' + r.short) : r.status === 'eol' ? badge('warning', 'end of life ' + fmtDay(r.eol)) : badge('active', 'ok'));
+  const status = (r) => (r.status === 'discontinued' ? badge('lost', (S.world.products[r.id] || {})._left > 0 ? `discontinued · last ${S.world.products[r.id]._left} at suppliers` : 'discontinued') : r.short > 0 ? badge('warning', 'order ' + r.short) : r.status === 'eol' ? badge('warning', 'end of life ' + fmtDay(r.eol)) : badge('active', 'ok'));
   const catName = (k) => (ST.categories[k] ? ST.categories[k].name : k);
   const kpi = (v, l, href) => `<div class="kpi" ${href ? `onclick="location.hash='${href}'"` : ''}><div class="v">${v}</div><div class="l">${l}</div></div>`;
   pc.innerHTML = `<div class="grid4" style="margin-bottom:14px">
@@ -623,7 +623,7 @@ route(/^\/stock$/, () => {
       { r: `<b>${r.stock}</b>` }, { r: r.reserved || '-' }, { r: r.on_order || '-' },
       { r: `<input class="min-in" type="number" min="0" max="200" value="${r.min || 0}" data-min="${r.id}">` },
       { r: money(r.price) }, { r: money(r.value) }, status(r),
-      (r.status === 'discontinued' ? '' : `<button class="btn sm" data-ord="${r.id}" data-q="${Math.max(1, r.short)}">Order</button> `) + (r.free > 0 ? `<button class="btn sm ${r.status === 'active' ? '' : 'orange'}" data-sellst="${r.id}">Sell</button>` : '')])),
+      (r.status === 'discontinued' && !((S.world.products[r.id] || {})._left > 0) ? '' : `<button class="btn sm" data-ord="${r.id}" data-q="${Math.max(1, r.short)}">Order</button> `) + (r.free > 0 ? `<button class="btn sm ${r.status === 'active' ? '' : 'orange'}" data-sellst="${r.id}">Sell</button>` : '')])),
       { empty: 'Your stock room is empty. Use Add product to keep a product in stock, or buy products under Purchasing.' })}</div>
     <p class="small muted">Sell stock you do not need, such as end-of-life systems, to a stock buyer with Sell: you get less than the new price, and much less for discontinued products. Reserved is what open work orders still need and have not ordered yet. When you order materials for a work order, systems are taken from stock first. Set a minimum to keep a product in stock: the shortfall is minimum + reserved - in stock - on order.</p>
     ${(() => { const wr = vals(c.wanted || {}).filter((w) => w.status === 'open'); return wr.length ? `<div class="panel"><h2>Companies looking for discontinued products</h2>${table(['Company', 'Looking for', 'Qty', 'Per unit', 'You have', 'Until', ''], wr.map((w) => { const r = rows.find((x) => x.id === w.product); const free = r ? r.free : 0;
