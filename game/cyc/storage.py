@@ -66,5 +66,5 @@ def list_saves():
     for fn in os.listdir(saves_dir()):
         if fn.endswith(".json"):
             p = os.path.join(saves_dir(), fn)
-            out.append((fn[:-5], time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(p)))))
+            out.append((fn[:-5], time.strftime("%d-%m-%Y %H:%M", time.localtime(os.path.getmtime(p)))))
     return sorted(out, key=lambda x: x[1], reverse=True)

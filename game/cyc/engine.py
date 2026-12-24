@@ -1182,10 +1182,10 @@ def cmd_vehicle(g, pid, comp, args, rest):
 
 @cmd("Work orders & planning", "schedule <WO> <date> [HH:MM] | schedule <WO> first")
 def cmd_schedule(g, pid, comp, args, rest):
-    """Plan the start (+N working days, YYYY-MM-DD, tomorrow, mon..fri) and time (08:00-15:00).
+    """Plan the start (+N working days, DD-MM-YYYY, tomorrow, mon..fri) and time (08:00-15:00).
     'first' picks the first time the crew and van are free (not before the materials arrive)."""
     from . import scheduling as sch
-    need(len(args) >= 2, "Usage: schedule <WO> <+N | YYYY-MM-DD | tomorrow | mon..fri> [HH:MM]   |   schedule <WO> first")
+    need(len(args) >= 2, "Usage: schedule <WO> <+N | DD-MM-YYYY | tomorrow | mon..fri> [HH:MM]   |   schedule <WO> first")
     w = _open_wo(comp, args[0])
     need(w["status"] != "in_progress", "Work has already started")
     if args[1].lower() in ("first", "free", "auto"):
@@ -1235,9 +1235,9 @@ def _date_complaint(g, comp, w, d):
         cu = comp["customers"].get(w["customer"])
         if cu:
             co.mail(g, comp, cu["name"], "Complaint about the date of %s" % w["id"],
-                    "You planned our job on %s, but we asked for %s. A month later we could accept, but this is %d day(s) more. "
+                    "You planned our job on %s, but the agreed start was %s. Up to a month (31 days) later we could accept, but this is %d day(s) more. "
                     "Please plan it sooner.\n\n%s" % (fmt_day(d), fmt_day(co.wanted_day(w)), late, cu["contact"]), ref=w["id"])
-            g.company_event(comp, c("COMPLAINT", "yellow") + " %s complains: %s is planned %s, more than a month after the date they asked for (%s)." % (
+            g.company_event(comp, c("COMPLAINT", "yellow") + " %s complains: %s is planned %s, more than a month (31 days) after the agreed start (%s)." % (
                 cu["name"], w["id"], fmt_day(d), fmt_day(co.wanted_day(w))))
     return late
 
@@ -1255,9 +1255,11 @@ def _schedule_message(g, comp, w, d, h, late):
         elif po["promised"] > d:
             msg += c(" Materials are only expected %s!" % fmt_day(po["promised"]), "yellow")
     if late:
-        msg += c(" That is more than a month after the date the customer asked for (%s): they complain and will be less happy." % fmt_day(co.wanted_day(w)), "yellow")
+        msg += c(" That is %d day(s) more than a month (31 days) after the agreed start (%s): the customer complains and will be less happy." % (
+            late, fmt_day(co.wanted_day(w))), "yellow")
     elif d > co.wanted_day(w):
-        msg += c(" Later than the customer asked for (%s), but within a month, which they accept." % fmt_day(co.wanted_day(w)), "dim")
+        msg += c(" %d day(s) after the agreed start (%s), within a month (31 days), which the customer accepts." % (
+            d - co.wanted_day(w), fmt_day(co.wanted_day(w))), "dim")
     return msg + " Don't forget 'notify %s' and 'brief %s'." % (w["id"], w["id"])
 
 

@@ -1462,6 +1462,41 @@ class OneMonthDateTolerance(unittest.TestCase):
             self.assertIn("within a month", out2)
 
 
+class PlanningAgainstAgreedDate(unittest.TestCase):
+    def test_promised_1_november_planned_15_november_is_fine(self):
+        import datetime
+        from cyc.util import parse_day, fmt_day, START_DATE
+        random.seed(51)
+        g = Game(mode="single")
+        pid = g.add_player("P")
+        g.connected = {pid}
+        g.create_company_for(pid, "Date BV", "electrical", "Brightwater")
+        comp = g.active(pid)
+        day = lambda y, m, d: (datetime.date(y, m, d) - START_DATE).days
+        g.s["day"] = day(2027, 9, 20)
+        req = next(iter(comp["requests"].values()))
+        req["desired"] = day(2027, 10, 4)           # what they first asked for
+        q = {"id": "QD", "request": req["id"], "price": 1500, "start": day(2027, 11, 1), "model": req["model"], "status": "pending", "rounds": 0}
+        comp["quotes"]["QD"] = q
+        wo = co.accept_quote(g, comp, q)            # they accepted a start on 1 November
+        self.assertEqual(wo["promised"], day(2027, 11, 1))
+        self.assertEqual(fmt_day(wo["promised"]), "Mon 01-11-2027", "European date")
+        self.assertEqual(parse_day("15-11-2027", g.s["day"]), day(2027, 11, 15))
+        self.assertEqual(parse_day("15/11/2027", g.s["day"]), day(2027, 11, 15))
+        self.assertEqual(parse_day("2027-11-15", g.s["day"]), day(2027, 11, 15))
+        inbox = len(comp["inbox"])
+        out = run(g, pid, "schedule %s 15-11-2027" % wo["id"])
+        self.assertIn("Mon 15-11-2027", out)
+        self.assertNotIn("more than a month", out)
+        self.assertIn("14 day(s) after the agreed start", out)
+        self.assertFalse(any("Complaint" in m["subject"] for m in comp["inbox"][inbox:]))
+        out = run(g, pid, "schedule %s 02-12-2027" % wo["id"])     # 31 days later: still fine
+        self.assertNotIn("more than a month", out)
+        out = run(g, pid, "schedule %s 03-12-2027" % wo["id"])     # 32 days: one day too late
+        self.assertIn("1 day(s) more than a month", out)
+        self.assertTrue(any("Complaint" in m["subject"] for m in comp["inbox"][inbox:]))
+
+
 class GameWindow(unittest.TestCase):
     """The game window: a local web server that runs the same game commands."""
 

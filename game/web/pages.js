@@ -113,7 +113,7 @@ async function requestDialog(rid) {
     </div><div><div class="section-title" style="margin-top:0">Estimate</div><pre class="gt" style="max-height:380px;overflow:auto">${gt(est.out)}</pre></div></div>`,
     buttons: [{ label: 'Refuse request', cls: 'danger', onClick: async (close) => { const v = await form('Refuse ' + rid, [{ name: 'why', label: 'Reason (sent to the customer)', value: 'we cannot take on this job at the moment', wide: true }], 'Refuse'); if (v) { close(); run(`refuse ${rid} ${v.why}`); } } },
       { label: existing ? `Open calculation ${existing.id}` : 'Make a calculation', onClick: async (close) => { close(); if (existing) { location.hash = '#/calcs/' + existing.id; return; } const res = await run('calc new ' + rid, { show: 'none' }); const mm = res && res.out.match(/Calculation (CA\d+)/); if (mm) location.hash = '#/calcs/' + mm[1]; else if (res) toast(plain(res.out), 'error'); } },
-      { label: 'Send quote', cls: 'primary', onClick: (close, bg) => { close(); run(`quote ${rid} ${$('#qPrice', bg).value} start=${$('#qStart', bg).value} valid=${$('#qValid', bg).value}`); } }] });
+      { label: 'Send quote', cls: 'primary', onClick: (close, bg) => { close(); run(`quote ${rid} ${$('#qPrice', bg).value} start=${euDate($('#qStart', bg).value)} valid=${euDate($('#qValid', bg).value)}`); } }] });
   const qs = $('#qStart', m.el); const note = $('#qStartNote', m.el);
   if (qs && note && r._accept_until != null) {
     const upd = () => { const late = qs.value && qs.value > isoDay(r._accept_until);
@@ -232,7 +232,7 @@ route(/^\/calcs\/(CA\d+)$/, (id) => {
         ${draft ? `<div class="panel"><div class="panel-head"><h2>Checklist</h2></div><ul class="checklist">${(x._probs || []).map((p) => `<li class="no">${esc(p)}</li>`).join('') || '<li>Ready to send</li>'}</ul></div>` : ''}
       </div></div>`;
   $$('[data-line]', pc).forEach((inp) => { inp.onchange = () => run(`calc line ${id} set ${inp.dataset.line} ${inp.dataset.key} ${inp.value || 0}`, { show: 'errors' }); });
-  $$('[data-set]', pc).forEach((inp) => { inp.onchange = () => run(`calc ${inp.dataset.set} ${id} ${inp.value === '' ? 'off' : inp.value}`, { show: 'errors' }); });
+  $$('[data-set]', pc).forEach((inp) => { inp.onchange = () => run(`calc ${inp.dataset.set} ${id} ${inp.value === '' ? 'off' : inp.type === 'date' ? euDate(inp.value) : inp.value}`, { show: 'errors' }); });
   if ($('#nlAdd')) $('#nlAdd').onclick = () => { const d = $('#nlDesc').value.trim(); const cost = $('#nlCost').value; if (!d || !cost) return toast('Fill in a description and a cost', 'error'); run(`calc line ${id} add ${q(d)} ${$('#nlQty').value || 1} ${cost} ${$('#nlPrice').value}`.trim(), { show: 'errors' }); };
   if ($('#requote')) $('#requote').onclick = async () => { const v = await form('New price', [{ name: 'p', label: 'New price excl. VAT', type: 'number', value: Math.round(qq.price * 1.08) }], 'Send'); if (v) run(`calc requote ${id} ${v.p}`); };
 });
@@ -386,7 +386,7 @@ route(/^\/wo\/(WO\d+)$/, (id) => {
       ${sizeText(w.job, w.qty) ? `<div>Size</div><div>${esc(sizeText(w.job, w.qty))}</div>` : ''}
       ${(w.bundle || []).length > 1 ? `<div>Combined order</div><div>${w.bundle.map((x) => x === id ? `<b>${x}</b>` : `<a href="#/wo/${x}">${x}</a> ${esc(c.workorders[x] ? jobName(c.workorders[x].job) : '')}`).join(' · ')}<br><span class="small muted">One quote (${esc(w.quote || '')}) for these jobs; each is planned and invoiced on its own.</span></div>` : ''}
       <div>System</div><div>${m ? `${esc(m.name)} ×${w.qty} ${m.status !== 'active' ? badge(m.status === 'eol' ? 'warning' : 'cancelled', m.status === 'eol' ? 'end of life' : 'discontinued') : ''}` : '-'}</div>
-      <div>Promised start</div><div>${esc(fmtDay(w.promised, true))}</div><div>Labour</div><div>${w.hours_done.toFixed(1)} of ${w.hours_total} h · crew of ${job.crew}+ · cargo class ${job.cargo}</div>
+      <div>Promised start</div><div>${esc(fmtDay(w.agreed != null ? w.agreed : w.promised, true))}<br><span class="small ${w.scheduled != null && w.scheduled > (w.agreed != null ? w.agreed : w.promised) + 31 ? 't-red' : 'muted'}">customer accepts a start until ${esc(fmtDay((w.agreed != null ? w.agreed : w.promised) + 31, true))}</span></div><div>Labour</div><div>${w.hours_done.toFixed(1)} of ${w.hours_total} h · crew of ${job.crew}+ · cargo class ${job.cargo}</div>
       <div>Materials</div><div>${w.materials_ready ? '✓ on site' : w.po ? `ordered (${esc(w.po)}${c.pos[w.po] ? ', arrives ' + esc(fmtDay(c.pos[w.po].arrival)) : ''})` : (job.system || job.materials ? '<span class="t-red">not ordered</span>' : 'none needed')}</div>
       <div>Customer informed</div><div>${w.informed ? '✓' : '<span class="t-yellow">not yet</span>'}</div><div>Crew briefed</div><div>${w.briefed ? '✓' : '<span class="t-yellow">not yet</span>'}</div>
       ${w.sub ? `<div>Subcontracted to</div><div>${esc(w.sub.by)} for ${money(w.sub.price)}</div>` : ''}${w.invoice ? `<div>Invoice</div><div>${esc(w.invoice)}</div>` : ''}${w.satisfaction != null ? `<div>Satisfaction</div><div>${meter(w.satisfaction)}</div>` : ''}</div>
@@ -413,7 +413,7 @@ route(/^\/wo\/(WO\d+)$/, (id) => {
   $$('[data-crew]', pc).forEach((cb) => { cb.onchange = () => run(cb.checked ? `assign ${id} +${cb.dataset.crew}` : `unassign ${id} ${cb.dataset.crew}`); });
   const keep = () => { WO_DRAFT[id] = { date: $('#woDate').value, time: $('#woTime').value, base: planned }; };
   if ($('#woDate')) { $('#woDate').onchange = keep; $('#woTime').onchange = keep; }
-  if ($('#woSched')) $('#woSched').onclick = () => { const lines = []; const v = $('#woVeh').value; if (v && v !== w.vehicle) lines.push(`vehicle ${id} ${v}`); lines.push(`schedule ${id} ${$('#woDate').value} ${$('#woTime').value}`); run(lines); };
+  if ($('#woSched')) $('#woSched').onclick = () => { const lines = []; const v = $('#woVeh').value; if (v && v !== w.vehicle) lines.push(`vehicle ${id} ${v}`); lines.push(`schedule ${id} ${euDate($('#woDate').value)} ${$('#woTime').value}`); run(lines); };
   if ($('#woVeh')) $('#woVeh').onchange = (e) => { if (e.target.value) run(`vehicle ${id} ${e.target.value}`); };
   if ($('#woModelBtn')) $('#woModelBtn').onclick = () => run(`model ${id} ${$('#woModel').value}`);
   if ($('#orderBtn')) $('#orderBtn').onclick = async () => { const v = await supplierForm('Order materials for ' + id, w.model, w.qty); if (v) run(`order ${id}${supArg(v)}`); };
@@ -421,7 +421,7 @@ route(/^\/wo\/(WO\d+)$/, (id) => {
   if ($('#rqOther')) $('#rqOther').onclick = async () => {
     const v = await form('Offer another date to ' + cu.name, [{ name: 'd', label: 'Date', type: 'date', value: isoDay(rq.day) },
       { name: 't', label: 'Start time', type: 'select', value: hh(rq.hour), options: [0, 1, 2, 3, 4, 5, 6, 7].map((h) => [hh(h), hh(h)]) }], 'Send', 'The customer agrees to your date, but only the date and time they asked for makes them happier.');
-    if (v) run(`reschedule ${id} ${v.d} ${v.t}`);
+    if (v) run(`reschedule ${id} ${euDate(v.d) || v.d} ${v.t}`);
   };
   if ($('#rentBtn')) $('#rentBtn').onclick = () => {
     const missing = (w._blockers || []).join(' ');
@@ -541,7 +541,8 @@ async function rentDialog(what = '', start = null, end = null, intro = '', forWo
   if (!v) return;
   const [kind, key] = v.what.split(':');
   const fw = forWo ? ` for=${forWo}` : '';
-  run(kind === 'tool' ? `rent tool ${key} ${v.from} ${v.to}${fw}` : `rent ${key} ${v.from} ${v.to}${fw}`);
+  const ef = euDate(v.from) || v.from, et = euDate(v.to) || v.to;
+  run(kind === 'tool' ? `rent tool ${key} ${ef} ${et}${fw}` : `rent ${key} ${ef} ${et}${fw}`);
 }
 const forLink = (wo) => (wo ? `<a href="#/wo/${wo}">${wo}</a>` : '<span class="muted">-</span>');
 function rentalsPanel(c) {

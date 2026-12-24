@@ -502,3 +502,10 @@ ol.items { margin: 4px 0 6px; padding-left: 20px; } ol.items li { margin: 2px 0;
   .plan-pool { position: static; max-height: 45vh; width: 100%; isolation: isolate; }
   .plan-wrap .board { width: 100%; }
 }
+
+/* European date fields: dd-mm-yyyy text with a calendar button */
+.eu-date { display: flex; gap: 6px; align-items: center; position: relative; }
+.eu-date input[type=text] { flex: 1; min-width: 0; }
+.eu-date input.bad { border-color: #d0553f; box-shadow: 0 0 0 2px rgba(208,85,63,.15); }
+.eu-date .eu-pick { flex: none; width: auto; padding: 4px 8px; }
+.eu-date input.eu-native { position: absolute; right: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; border: 0; padding: 0; }

@@ -4,7 +4,7 @@ import random
 
 from . import data, contracts, taxes, company as co
 from .engine import cmd, need, find, to_amount, kv_args, GameError
-from .util import c, money, fmt_day, table, header, add_workdays
+from .util import c, money, fmt_day, table, header, add_workdays, date_of
 
 
 # ======================================================================= maintenance contracts
@@ -205,7 +205,7 @@ def cmd_taxes(g, pid, comp, args, rest):
     """Tax returns to file, tax bills to pay, and this year's profit."""
     t = taxes.state(comp)
     day = g.s["day"]
-    year = str(int(fmt_day(day)[4:8]))
+    year = str(date_of(day).year)
     pl = t["pl"].get(year, {"rev": 0, "cost": 0})
     out = [header("Taxes - %s" % comp["name"]),
            "VAT this quarter so far: charged %s, paid on purchases %s -> %s %s" % (
@@ -281,7 +281,7 @@ def cmd_review(g, pid, comp, args, rest):
     real = sum(p[2] for p in perf)
     pct = 100 * real / exp if exp else 100
     lines.append("Last %d work days: %.1f of %.1f expected hours = %d%%" % (len(perf), real, exp, pct))
-    lines.append("  " + " ".join("%s:%d%%" % (fmt_day(p[0])[9:], 100 * p[2] / p[1] if p[1] else 100) for p in perf))
+    lines.append("  " + " ".join("%s:%d%%" % (fmt_day(p[0])[4:9], 100 * p[2] / p[1] if p[1] else 100) for p in perf))
     if pct < 75:
         lines.append(c("Clearly underperforming. Talk to them: 'talk %s motivate' or 'talk %s warn'." % (e["id"], e["id"]), "red"))
     elif pct < 92:

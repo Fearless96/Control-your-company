@@ -244,8 +244,9 @@ def estimate_daily_hours(g, comp, wo, crew=None, day=None):
 
 
 def wanted_day(wo):
-    """The date the customer asked for (or the start date you agreed, for older work orders)."""
-    return wo.get("desired", wo.get("promised"))
+    """The start date agreed with the customer: the promised start of the accepted quote, or the new date
+    they asked for themselves later. Planning up to a month (31 days) after it is fine."""
+    return wo.get("agreed") if wo.get("agreed") is not None else wo.get("promised")
 
 
 def create_workorder(g, comp, customer, job, model, qty, price, promised, quote=None):
@@ -558,7 +559,7 @@ def accept_quote(g, comp, q, price=None, note="accepted"):
     if len(items) > 1:
         shares[0] = round(q["price"] - sum(shares[1:]), 2)
     wo = create_workorder(g, comp, cust["id"], req["job"], q["model"], req["qty"], shares[0], promised, q["id"])
-    wo["desired"] = req["desired"]
+    wo["desired"] = req["desired"]          # what they first asked for (the quote's start was agreed on top of that)
     if len(items) > 1:
         wos = [wo] + [create_workorder(g, comp, cust["id"], it["job"], mid, it["qty"], sh, promised, q["id"])
                       for it, mid, sh in zip(items[1:], models[1:], shares[1:])]

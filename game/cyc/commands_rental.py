@@ -98,7 +98,7 @@ def comp_ledger(g, comp, amount, text):
 
 @cmd("Purchasing", "rent <vehicle-type> <days> | rent <vehicle-type> <from> <to> [for=WO] | rent tool <id> <from> <to> [for=WO] | rent cancel <id>")
 def cmd_rent(g, pid, comp, args, rest):
-    """Rent a van or equipment: for N days from today, or between two dates (YYYY-MM-DD, +N, mon..fri).
+    """Rent a van or equipment: for N days from today, or between two dates (DD-MM-YYYY, +N, mon..fri).
     for=WO.. books it for that work order: it is listed as that work order's, and a van goes on the job."""
     from .engine import kv_args
     usage = ("Usage: rent <vehicle-type> <days>  |  rent <vehicle-type> <from> <to>  [for=WO..]\n"

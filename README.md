@@ -59,7 +59,8 @@ The window uses Edge or Chrome in app mode if they are installed, otherwise your
   - `calcs` shows every calculation with its send-by and valid-until dates, and a checklist warns you about problems.
   - Miss the date and the request is gone.
 - **Months**: the game counts a month as 31 days for everything that runs for a month, such as notice periods, the start-date tolerance and regulation announcements. Rent, wages and taxes still follow the calendar months.
-- **Start dates**: customers accept a start date up to one month (31 days) after the date they asked for. A later date in a quote makes them complain and less likely to accept, and planning a work order more than a month after their date brings a complaint and a less happy customer. The request window shows until when they accept a start.
+- **Start dates**: in a quote, customers accept a start up to one month (31 days) after the date they asked for; later makes them complain and less likely to accept. Once they accepted, the promised start of the work order is the agreed date: planning up to 31 days after it is fine (for example promised 1 November, planned 15 November), later brings a complaint and a less happy customer. The request window and the work order page show until when the customer accepts a start.
+- **Dates and times** are shown the European way: day-month-year (`15-11-2027`) and a 24-hour clock. Date fields take dd-mm-yyyy (with a calendar button), and commands accept `15-11-2027`, `15/11/2027`, `+5`, `tomorrow` or `mon`..`fri`.
   - Some customers answer after your price expired and still want it. Then you `calc honour`, `calc requote` or `calc decline`.
 - **Companies asking companies for quotes**:
   - Some customers ask several companies, including the other players, for a quote. The lowest good offer wins.

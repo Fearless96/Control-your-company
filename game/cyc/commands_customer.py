@@ -123,7 +123,7 @@ def swap(g, comp, w, o):
         raise GameError("Cannot swap %s and %s: %s." % (w["id"], o["id"], sch.describe(conf)))
     r = open_request(w)
     if r:
-        w["desired"] = d2
+        w["agreed"] = d2
         r["status"] = "accepted"
         _sat(w, ACCEPT_BONUS)
     ro = open_request(o)
@@ -234,7 +234,7 @@ def schedule_changed(w, d, h):
     """Called when the player re-plans a work order some other way."""
     r = open_request(w)
     if r and (d, h) == (r["day"], r["hour"]):
-        w["desired"] = d                 # the customer's own new date
+        w["agreed"] = d                  # the customer's own new date
         r["status"] = "accepted"
         _sat(w, ACCEPT_BONUS)
     elif r:

@@ -81,7 +81,7 @@ def fmt_day(day):
     if day is None:
         return "-"
     d = date_of(day)
-    return "%s %s" % (WEEKDAYS[d.weekday()], d.isoformat())
+    return "%s %02d-%02d-%d" % (WEEKDAYS[d.weekday()], d.day, d.month, d.year)       # European: day-month-year
 
 
 def is_workday(day):
@@ -112,7 +112,7 @@ def next_monday(day):
 
 
 def parse_day(text, today):
-    """Accepts +N (working days), YYYY-MM-DD, 'today', 'tomorrow' or 'mon'..'fri'."""
+    """Accepts +N (working days), DD-MM-YYYY (or DD/MM/YYYY), YYYY-MM-DD, 'today', 'tomorrow' or 'mon'..'fri'."""
     t = text.strip().lower()
     if t in ("today", "now"):
         return today
@@ -126,10 +126,18 @@ def parse_day(text, today):
             while date_of(d).weekday() != i:
                 d += 1
             return d
+    d = None
+    parts = t.replace("/", "-").replace(".", "-").split("-")
     try:
-        d = datetime.date.fromisoformat(t)
+        if len(parts) == 3 and len(parts[0]) == 4:
+            d = datetime.date(int(parts[0]), int(parts[1]), int(parts[2]))      # 2027-03-17
+        elif len(parts) == 3:
+            y = int(parts[2])
+            d = datetime.date(y + 2000 if y < 100 else y, int(parts[1]), int(parts[0]))   # 17-03-2027 (European)
     except ValueError:
-        raise ValueError("Unknown date '%s'. Use +N, YYYY-MM-DD, tomorrow or mon..fri" % text)
+        d = None
+    if d is None:
+        raise ValueError("Unknown date '%s'. Use DD-MM-YYYY, +N, tomorrow or mon..fri" % text)
     return (d - START_DATE).days
 
 

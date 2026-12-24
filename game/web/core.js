@@ -93,6 +93,31 @@ const dayDate = (d) => new Date(START + d * 864e5);
 const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 function fmtDay(d, long) { if (d == null) return '-'; const x = dayDate(d); return (long ? WD[x.getUTCDay()] + ' ' : '') + x.getUTCDate() + ' ' + MON[x.getUTCMonth()] + (long ? ' ' + x.getUTCFullYear() : ''); }
+// European notation dd-mm-yyyy for date fields (the browser's own date field follows the computer's language)
+const euDate = (iso) => (iso && /^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso.slice(8, 10) + '-' + iso.slice(5, 7) + '-' + iso.slice(0, 4) : '');
+function euToIso(t) {
+  const m = String(t || '').trim().match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/); if (!m) return null;
+  const y = m[3].length === 2 ? 2000 + +m[3] : +m[3]; const dt = new Date(Date.UTC(y, +m[2] - 1, +m[1]));
+  if (dt.getUTCMonth() !== +m[2] - 1 || dt.getUTCDate() !== +m[1]) return null;
+  return dt.toISOString().slice(0, 10);
+}
+function euDateField(inp) {
+  if (inp.dataset.eu) return; inp.dataset.eu = '1';
+  const wrap = document.createElement('div'); wrap.className = 'eu-date';
+  const txt = document.createElement('input'); txt.type = 'text'; txt.placeholder = 'dd-mm-yyyy'; txt.inputMode = 'numeric'; txt.autocomplete = 'off';
+  txt.value = euDate(inp.value); txt.disabled = inp.disabled;
+  const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'btn sm eu-pick'; btn.textContent = '📅'; btn.title = 'Pick a date'; btn.disabled = inp.disabled;
+  inp.parentNode.insertBefore(wrap, inp); wrap.appendChild(txt); wrap.appendChild(btn); wrap.appendChild(inp);
+  inp.classList.add('eu-native'); inp.tabIndex = -1;
+  const fire = () => { inp.dispatchEvent(new Event('input', { bubbles: true })); inp.dispatchEvent(new Event('change', { bubbles: true })); };
+  const fromText = (final) => { const iso = euToIso(txt.value); txt.classList.toggle('bad', !!txt.value && !iso); if (iso && iso !== inp.value) { inp.value = iso; fire(); } if (final && iso) txt.value = euDate(iso); };
+  txt.addEventListener('input', () => fromText(false)); txt.addEventListener('change', () => fromText(true)); txt.addEventListener('blur', () => fromText(true));
+  txt.addEventListener('keydown', (e) => { if (e.key === 'Enter') fromText(true); });
+  const fromNative = () => { txt.value = euDate(inp.value); txt.classList.remove('bad'); };
+  inp.addEventListener('input', fromNative); inp.addEventListener('change', fromNative);
+  btn.onclick = () => { try { inp.showPicker(); } catch (e) { inp.focus(); inp.click(); } };
+}
+new MutationObserver(() => { document.querySelectorAll('input[type=date]:not([data-eu])').forEach(euDateField); }).observe(document.documentElement, { childList: true, subtree: true });
 const isoDay = (d) => dayDate(d).toISOString().slice(0, 10);
 const dayFromIso = (s) => Math.round((Date.parse(s + 'T00:00:00Z') - START) / 864e5);
 const isWeekend = (d) => [0, 6].includes(dayDate(d).getUTCDay());
@@ -334,7 +359,7 @@ async function jumpDialog() {
   const v = await form('Jump ahead', [{ name: 'how', label: 'How far', type: 'select', value: 'next', options: [['next', 'To the next moment that needs me'], ['+5', '5 working days'], ['+10', '10 working days'], ['date', 'To a date…']] },
     { name: 'date', label: 'Date (if chosen)', type: 'date', value: isoDay(S.day + 7) }], 'Jump', 'Time runs until something needs your attention (an answer, a problem, a deadline) or the chosen moment.');
   if (!v) return;
-  run(v.how === 'next' ? 'jump' : v.how === 'date' ? 'jump ' + v.date : 'jump ' + v.how);
+  run(v.how === 'next' ? 'jump' : v.how === 'date' ? 'jump ' + (euDate(v.date) || v.date) : 'jump ' + v.how);
 }
 function systemMenu() {
   const m = modal({ title: 'Game', body: `<div class="choices">
