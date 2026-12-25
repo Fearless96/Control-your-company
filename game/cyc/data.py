@@ -199,9 +199,9 @@ REGULATIONS = {
                        "off": "The EV charging grant ends.",
                        "demand": {"ev": 1.8}, "tolerance": {"ev": 1.1}, "chance": 0.005, "dur": (60, 240)},
     "lez":            {"name": "Low-emission zones",
-                       "on": "Big cities introduce zero-emission zones: only electric vans may enter.",
+                       "on": "Big cities introduce zero-emission zones: combustion vans risk a EUR 500 fine on every working day there.",
                        "off": "Zero-emission zones are postponed.",
-                       "lez": True, "notice": True, "prepare": 'Replace your combustion vans or buy or rent electric ones for work in Port Avelin, Merrowfield, Brightwater and Stonebridge.',
+                       "lez": True, "notice": True, "prepare": 'Combustion vans may still enter Port Avelin, Merrowfield, Brightwater and Stonebridge, but each working day there has a 25% chance of a EUR 500 fine. Buy or rent electric vans to avoid it.',
                        "chance": 0.003, "dur": (200, 800)},
     "smart_meter":    {"name": "Smart meter rollout",
                        "on": "A national smart meter rollout boosts smart building and electrical work.",
@@ -232,6 +232,8 @@ CITY_SIZE = {"Port Avelin": 5, "Merrowfield": 4, "Brightwater": 4, "Stonebridge"
              "Riverton": 3, "Highcrest": 3, "Ashford": 3, "Ironvale": 2, "Northpine": 2, "Westmarch": 2,
              "Kestrel Bay": 2, "Greywick": 2, "Elmsworth": 2, "Saltmere": 2}
 LEZ_CITIES = ["Port Avelin", "Merrowfield", "Brightwater", "Stonebridge"]
+LEZ_FINE = 500           # a combustion van in a zero-emission zone risks this fine per working day
+LEZ_FINE_CHANCE = 0.25
 DEFAULT_CITY = "Brightwater"
 # saves from version 1.0/1.1 used real cities; they are moved to Kaldoria
 OLD_CITIES = {"Amsterdam": "Port Avelin", "Rotterdam": "Merrowfield", "Den Haag": "Brightwater", "Utrecht": "Brightwater",

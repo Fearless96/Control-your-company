@@ -465,7 +465,7 @@ route(/^\/planning$/, () => {
   const wos = vals(c.workorders).filter((w) => ACTIVE_WO.includes(w.status));
   const pool = wos.filter((w) => w.scheduled == null);
   const unit = isPhone() ? 'Day' : 'Week';
-  const pc = page('Planning board', `<button class="btn" id="plPrev">‹ ${unit}</button><button class="btn" id="plToday">Today</button><button class="btn" id="plNext">${unit} ›</button>`);
+  const pc = page('Planning board', `<button class="btn" data-run="rebalance" data-confirm="Rebalance the agenda? Jobs move forward back to back (customers get their new appointment) and missing vans and equipment are rented for the planned days." title="Close the gaps and rent what the jobs need">⇤ Rebalance</button><button class="btn" id="plPrev">‹ ${unit}</button><button class="btn" id="plToday">Today</button><button class="btn" id="plNext">${unit} ›</button>`);
   const slotsOn = (w, d) => (w._slots || []).filter((s) => s[0] === d);
   const appt = (w, s) => {
     const late = w._mat != null && w._mat > s[0];

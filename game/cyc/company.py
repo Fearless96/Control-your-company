@@ -726,8 +726,6 @@ def wo_blockers(g, comp, wo, day, used_emps=(), used_veh=(), tool_use=None, appl
         if spec["cargo"] < job["cargo"]:
             blockers.append("%s too small for this job (needs cargo class %d)" % (spec["name"], job["cargo"]))
         cust = comp["customers"].get(wo["customer"])
-        if cust and world.lez_active(g) and cust["city"] in data.LEZ_CITIES and not spec["electric"]:
-            blockers.append("%s is a zero-emission zone: needs an electric vehicle" % cust["city"])
         # apprentices that travel by public or own transport do not need a seat in the van
         alone = [e for e in crew if own_way(wo, e) != "van"]
         riders = sorted([e for e in crew if own_way(wo, e) == "van"], key=lambda e: -productivity(e))[:spec["seats"]]
@@ -866,6 +864,12 @@ def process_work(g, comp, day):
                 note_missed(wo, day, h0, "the customer was not home (not informed)")
                 g.company_event(comp, c("LOST DAY", "yellow") + " %s: the customer was not home - nobody told them you were coming (use 'notify')." % wo["id"])
                 continue
+        cust = comp["customers"].get(wo["customer"])
+        if cust and world.lez_active(g) and cust["city"] in data.LEZ_CITIES and not data.VEHICLES[veh["type"]]["electric"] \
+                and random.random() < data.LEZ_FINE_CHANCE:
+            ledger(g, comp, -data.LEZ_FINE, "Zero-emission zone fine %s, %s (%s)" % (veh["id"], cust["city"], wo["id"]), pl="cost")
+            g.company_event(comp, c("FINE", "red") + " %s drove into the zero-emission zone of %s with combustion van %s: fined %s." % (
+                wo["id"], cust["city"], veh["id"], money(data.LEZ_FINE)))
         # every person on the job does one hour of work per hour on site (the work is shared out)
         expected = float(used) * len(crew)
         hours = 0.0
@@ -1079,8 +1083,14 @@ def dispatch(g, comp, reason="", quiet=False):
 
 
 def resolve_overruns(g, comp):
-    """After a working day (called once the date has moved on)."""
-    return dispatch(g, comp)
+    """After a working day (called once the date has moved on): vans and equipment for the planning,
+    fix overlaps, then vans and equipment for the jobs that moved."""
+    from . import provision
+    provision.equip_all(g, comp)
+    changes = dispatch(g, comp)
+    if changes:
+        provision.equip_all(g, comp)
+    return changes
 
 
 def rebalance(g, comp):

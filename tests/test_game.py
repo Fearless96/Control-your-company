@@ -1806,6 +1806,86 @@ class Overruns(unittest.TestCase):
         self.assertEqual(len([x for x in changes if "moved" in x]), 1, changes)
         self.assertFalse([1 for w, h, _ in sch.overlaps(g, comp) if h])
 
+    def test_rebalance_back_to_back(self):
+        from cyc import scheduling as sch, provision
+        from cyc.util import add_workdays
+        g, pid, comp, (w1, w2), d1, d2 = self._setup()
+        for w in (w1, w2):
+            w["promised"] = d1
+        far = add_workdays(d1, 6)
+        run(g, pid, "schedule %s %s 08:00" % (w1["id"], fmt(d1)))
+        run(g, pid, "schedule %s %s 10:00" % (w2["id"], fmt(far)))
+        end1 = sch.slots(g, comp, w1)[-1]
+        out = run(g, pid, "rebalance")
+        self.assertIn("Moved forward", out)
+        self.assertEqual(sch.slots(g, comp, w2)[0][:2], (end1[0], end1[2]) if end1[2] < sch.HOURS else (add_workdays(end1[0], 1), 0),
+                         "straight after the previous job")
+        self.assertEqual(w1["scheduled"], d1, "the first job stays")
+        self.assertFalse([1 for w, h, _ in sch.overlaps(g, comp) if h])
+        self.assertTrue(any(m["subject"] == "New appointment for %s" % w2["id"] for m in comp["outbox"]))
+        # never before the date the customer asked for
+        w2["promised"] = far
+        run(g, pid, "schedule %s %s 10:00" % (w2["id"], fmt(add_workdays(far, 2))))
+        provision.back_to_back(g, comp)
+        self.assertGreaterEqual(w2["scheduled"], far)
+
+    def test_vans_and_equipment_are_rented_for_the_planned_days(self):
+        from cyc import scheduling as sch, provision, commands_rental as cr, world
+        g, pid, comp, (w1, w2), d1, d2 = self._setup()
+        run(g, pid, "schedule %s %s 08:00" % (w1["id"], fmt(d1)))
+        # a job that needs a bigger van than you have: a van of the right type is rented for exactly its days
+        big = next(j for j, x in data.JOBS.items() if x["cargo"] == 2 and x["field"] in comp["fields"] and not x["system"])
+        w2["job"] = big
+        w2["materials_ready"] = True
+        run(g, pid, "schedule %s %s 08:00" % (w2["id"], fmt(d2)))
+        provision.equip_all(g, comp)
+        v = comp["vehicles"][w2["vehicle"]]
+        days = [d for d, _, _ in sch.slots(g, comp, w2)]
+        self.assertGreaterEqual(data.VEHICLES[v["type"]]["cargo"], 2)
+        self.assertEqual((v["rental_from"], v["rental_until"]), (min(days), max(days) + 1))
+        self.assertEqual(v["for_wo"], w2["id"])
+        # equipment the company does not own is rented for the job's days, unless it is delivered before
+        _, tools = world.job_requirements(g, w2["job"])
+        for t in tools:
+            comp["tools"].pop(t, None)
+        provision.equip_all(g, comp)
+        for t in tools:
+            r = [r for r in cr.state(comp).values() if r["tool"] == t and r.get("for_wo") == w2["id"]]
+            self.assertTrue(r, "rented %s" % t)
+            self.assertEqual((r[0]["start"], r[0]["end"]), (min(days), max(days)))
+        n = len(cr.state(comp))
+        provision.equip_all(g, comp)
+        self.assertEqual(len(cr.state(comp)), n, "not rented twice")
+        # a job without a van gets one of your own vans that is free then
+        own = w1["vehicle"]
+        w1["vehicle"] = None
+        provision.equip_all(g, comp)
+        self.assertEqual(w1["vehicle"], own)
+
+    def test_combustion_van_in_a_zero_emission_zone_risks_a_fine(self):
+        from cyc import world
+        g, pid, comp, (w1, w2), d1, d2 = self._setup()
+        g.s["world"]["regs"]["lez"].update({"active": True, "until": 10 ** 6})
+        self.assertTrue(world.lez_active(g))
+        cu = comp["customers"][w1["customer"]]
+        cu["city"] = data.LEZ_CITIES[0]
+        self.assertFalse(any("zero-emission" in b for b in co.wo_blockers(g, comp, w1, d1)[0]), "combustion vans may enter")
+        run(g, pid, "schedule %s %s 08:00" % (w1["id"], fmt(d1)))
+        w1["informed"] = w1["briefed"] = True
+        while g.s["day"] < d1:
+            run(g, pid, "end")
+        cash = comp["cash"]
+        old = random.random
+        random.random = lambda: 0.0
+        try:
+            out = strip(g.execute(pid, "end"))
+        finally:
+            random.random = old
+        self.assertGreater(w1["hours_done"], 0, "the job was worked")
+        fines = [l for l in comp["ledger"] if "Zero-emission zone fine" in l["text"]]
+        self.assertEqual(len(fines), 1)
+        self.assertEqual(fines[0]["amount"], -data.LEZ_FINE)
+
     def test_rental_moves_with_the_job(self):
         from cyc import scheduling as sch, commands_rental as cr
         g, pid, comp, (w1, w2), d1, d2 = self._setup()

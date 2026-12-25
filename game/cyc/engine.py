@@ -92,6 +92,10 @@ class Game:
             co.ensure(comp)
             co.revoke_invalid_complaints(self, comp)
             co.rebalance(self, comp)
+            if not comp.get("agenda_rebalanced"):
+                comp["agenda_rebalanced"] = True          # once: close the gaps and arrange vans and equipment
+                from . import provision
+                provision.rebalance(self, comp)
             from . import b2b
             b2b.clean_rfqs(self, comp, quiet=True)
 
@@ -1228,6 +1232,21 @@ def cmd_vehicle(g, pid, comp, args, rest):
     return msg
 
 
+@cmd("Work orders & planning", "rebalance")
+def cmd_rebalance(g, pid, comp, args, rest):
+    """Rebalance the agenda: fix overlaps, move jobs forward back to back, and rent the vans and
+    equipment the planned jobs need on their days."""
+    from . import provision
+    fixed, moves, gear = provision.rebalance(g, comp, quiet=True)
+    out = [header("Agenda rebalanced")]
+    out.append("Overlaps fixed: %s" % ("; ".join(fixed) or "none"))
+    out.append("Moved forward: %s" % ("; ".join(moves) or "none - the agenda was already back to back"))
+    out.append("Vans and equipment: %s" % ("; ".join(gear) or "everything was already arranged"))
+    if moves:
+        out.append(c("The customers were sent their new appointment.", "dim"))
+    return "\n".join(out)
+
+
 @cmd("Work orders & planning", "schedule <WO> <date> [HH:MM] | schedule <WO> first")
 def cmd_schedule(g, pid, comp, args, rest):
     """Plan the start (+N working days, DD-MM-YYYY, tomorrow, mon..fri) and time (08:00-15:00).
@@ -1272,10 +1291,15 @@ def _set_schedule(g, comp, w, d, h):
     if changed:
         w["informed"] = False
         w["briefed"] = False
-        from . import commands_rental
+        from . import commands_rental, provision
         moved = commands_rental.follow_job(g, comp, w, quiet=True)
+        try:
+            v = provision.vehicle(g, comp, w)
+            moved += ([v] if v else []) + provision.tools(g, comp, w)
+        except Exception:
+            pass
         if moved:
-            return _schedule_message(g, comp, w, d, h, late) + "\nRental moved along: %s." % "; ".join(moved)
+            return _schedule_message(g, comp, w, d, h, late) + "\nArranged: %s." % "; ".join(moved)
     return _schedule_message(g, comp, w, d, h, late)
 
 
