@@ -164,14 +164,44 @@ def _shares(a, b):
     return bool(set(a["crew"]) & set(b["crew"])) or (a["vehicle"] and a["vehicle"] == b["vehicle"])
 
 
-def _order(g, wo):
-    """Who keeps their place when jobs overlap: started jobs first, then jobs on their planned date,
-    and last the jobs whose planned start has already passed without them starting (those were missed)."""
+def priority(wo):
+    """Older jobs that were already missed more than once get priority to be finished."""
+    return len(wo.get("missed", [])) >= 2
+
+
+def blocked_today(g, comp, wo):
+    """A job that cannot work today (materials, van, crew...) does not push other jobs out of the way."""
+    a = anchor(g, wo)
+    if not a or a[0] != g.s["day"]:
+        return False
+    from . import company as co
+    try:
+        return bool(co.wo_blockers(g, comp, wo, g.s["day"])[0])
+    except Exception:
+        return False
+
+
+def _order(g, wo, comp=None):
+    """Who keeps their place when jobs overlap:
+    1. older jobs that were missed more than once and are planned again (they get priority to be finished),
+    2. jobs that have started,
+    3. jobs on their planned date,
+    4. last: jobs that cannot work today, and jobs whose start passed without starting (those were missed)."""
     today = g.s["day"]
     a = anchor(g, wo) or (today, 0)
     started = wo["status"] == "in_progress"
     passed = wo["status"] == "scheduled" and wo["scheduled"] < today
-    return (0 if started else 2 if passed else 1, wo.get("started", wo["scheduled"]) if started else a[0], a[1], int(wo["id"][2:]))
+    stuck = comp is not None and blocked_today(g, comp, wo)
+    if stuck or passed:
+        group = 3                 # it cannot work today, or its start passed: it does not take other jobs' time
+    elif priority(wo):
+        group = 0
+    elif started:
+        group = 1
+    else:
+        group = 2
+    first = wo.get("created", wo.get("promised", 0)) if group == 0 else wo.get("started", wo["scheduled"]) if started else a[0]
+    return (group, first, a[1], int(wo["id"][2:]))
 
 
 def _free_after(g, comp, wo, placed, from_day, from_hour=0, cache=None):
@@ -198,7 +228,7 @@ def _free_after(g, comp, wo, placed, from_day, from_hour=0, cache=None):
 def overlaps(g, comp):
     """Go through the planning in order; yields (job, the earlier job it overlaps with, placed jobs so far)."""
     jobs = sorted([w for w in comp["workorders"].values() if w["status"] in ACTIVE and w["scheduled"] is not None],
-                  key=lambda w: _order(g, w))
+                  key=lambda w: _order(g, w, comp))
     placed = []
     cache = {}
     for w in jobs:

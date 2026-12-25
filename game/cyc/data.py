@@ -271,6 +271,10 @@ PT_FARE_KM = 0.20           # public transport ticket per km (there and back is 
 PT_FARE_MIN = 5.0           # cheapest day ticket
 OWN_TRANSPORT_KM = 0.23     # mileage allowance per km for using their own car or scooter
 TRAVEL_MODES = {"van": "in the van", "public": "by public transport", "own": "with own transport"}
+# overtime: when a job falls behind its planned time the crew stays longer to catch up
+OVERTIME_MAX = 2            # hours per person per day
+OVERTIME_RATE = 1.25        # paid at 125% of the normal hourly wage
+WORK_HOURS_MONTH = 21.7 * 8
 CONTRACT_NOTICE_DAYS = 31   # every contract ends one month (31 days) after notice is given
 
 # --------------------------------------------------------------- taxes

@@ -805,8 +805,10 @@ def process_work(g, comp, day):
     active.sort(key=lambda w: (start_hour(w), w["scheduled"], int(w["id"][2:])))
     busy = {}                                    # resource -> hour it is free again today
     units = {t: [0] * q for t, q in commands_rental.tools_on(comp, day).items()}
+    ot_used = {}                                 # employee -> overtime hours today
     for wo in active:
         job = data.JOBS[wo["job"]]
+        planned_after = sum(s[2] - s[1] for s in sch.slots(g, comp, wo) if s[0] > day)
         blockers, crew, veh = wo_blockers(g, comp, wo, day, tool_use={})
         h0 = start_hour(wo)
         if not blockers:
@@ -875,6 +877,8 @@ def process_work(g, comp, day):
             wo["briefed"] = True
             g.company_event(comp, c("SLOW START", "yellow") + " %s: the crew was not briefed and lost half their time figuring out the job (use 'brief')." % wo["id"])
         wo["hours_done"] += hours
+        if wo["hours_done"] < wo["hours_total"]:
+            overtime(g, comp, wo, crew, day, planned_after, ot_used)
         ids = {x["id"] for x in crew}
         for e in crew:
             # an apprentice next to their own technician learns twice as fast
@@ -888,6 +892,37 @@ def process_work(g, comp, day):
         else:
             g.company_event(comp, "%s: worked %s-%s, %.1f h of work, %d%% done." % (
                 wo["id"], sch.clock(h0), sch.clock(h1), hours, 100 * wo["hours_done"] / wo["hours_total"]), minor=True)
+
+
+def hourly_wage(g, e):
+    return e.get("wage", 0) * wage_mult(g) / data.WORK_HOURS_MONTH
+
+
+def overtime(g, comp, wo, crew, day, planned_after, ot_used):
+    """The job fell behind its planned time: the crew stays up to OVERTIME_MAX hours longer (paid at
+    OVERTIME_RATE) so it still finishes in its slot. Returns the overtime hours worked per person."""
+    from . import scheduling as sch
+    behind = sch.hours_needed(g, comp, wo) - planned_after       # clock hours more than planned
+    if behind <= 0 or not crew:
+        return 0
+    ot = min(float(behind), min(data.OVERTIME_MAX - ot_used.get(e["id"], 0) for e in crew))
+    if ot <= 0:
+        return 0
+    done, cost = 0.0, 0.0
+    for e in crew:
+        r = sch.rate(comp, wo, e) * (0.5 if e.get("slacking") else 1.0)
+        done += ot * r
+        ot_used[e["id"]] = ot_used.get(e["id"], 0) + ot
+        if not e.get("temp"):
+            cost += ot * hourly_wage(g, e) * data.OVERTIME_RATE
+        e["overtime"] = round(e.get("overtime", 0) + ot, 2)
+    wo["hours_done"] = min(wo["hours_total"], wo["hours_done"] + done)
+    wo["overtime"] = round(wo.get("overtime", 0) + ot * len(crew), 2)
+    if cost:
+        ledger(g, comp, -round(cost, 2), "Overtime %s: %d x %.0f h (%s)" % (wo["id"], len(crew), ot, fmt_day(day)), pl="cost")
+    g.company_event(comp, c("OVERTIME", "yellow") + " %s fell behind: %s worked %.0f hour(s) overtime to stay on schedule (%s)." % (
+        wo["id"], ", ".join(e["name"].split()[0] for e in crew), ot, money(cost)))
+    return ot
 
 
 def resolve_overruns(g, comp):
@@ -912,6 +947,18 @@ def resolve_overruns(g, comp):
                     w["id"], fmt_day(free[0]), sch.clock(free[1]), hit["id"], why))
             continue
         old = w["scheduled"]
+        if hit["status"] != "in_progress" and old >= today and not sch.blocked_today(g, comp, w):
+            # nothing ran over: the plan changed (crew left, notice period...). Move it to the first free time.
+            free = sch._free_after(g, comp, w, placed, old)
+            if free:
+                w["scheduled"], w["start_hour"] = free
+                cu = comp["customers"].get(w["customer"])
+                if cu:
+                    sent(g, comp, cu["email"], "New appointment for %s" % w["id"],
+                         "Dear %s,\n\nWe have to move your appointment to %s from %s." % (cu["contact"], fmt_day(free[0]), sch.clock(free[1])))
+                g.company_event(comp, c("PLANNING", "yellow") + " %s moved from %s to %s %s (%s); the customer was told." % (
+                    w["id"], fmt_day(old), fmt_day(free[0]), sch.clock(free[1]), why))
+                continue
         note_missed(w, day, w.get("start_hour", 0), "%s (was planned %s)" % (why, fmt_day(old)))
         w["scheduled"] = None
         w["start_hour"] = 0

@@ -578,6 +578,7 @@ class StockAndApprentices(unittest.TestCase):
         cu = next(iter(comp["customers"]))
         w = company.create_workorder(g, comp, cu, "elec_fusebox", None, 1, 900, g.s["day"] + 2)
         w["materials_ready"] = True
+        w["hours_total"] = 80                         # a few days of work
         run(g, pid, "assign %s %s %s E99 solo" % (w["id"], tech, appr))
         run(g, pid, "vehicle %s %s" % (w["id"], veh["id"]))
         day = g.s["day"] + 1
@@ -1694,6 +1695,42 @@ class Overruns(unittest.TestCase):
             run(g, pid, "end")
             self.assertFalse([(w["id"], h["id"]) for w, h, _ in sch.overlaps(g, comp) if h], "no overlaps on %d" % g.s["day"])
         self.assertTrue(w2["status"] == "planning" or w2["scheduled"] is None or w2.get("bumped") or w2["status"] != "scheduled")
+
+    def test_overtime_keeps_a_job_in_its_slot(self):
+        from cyc import scheduling as sch
+        g, pid, comp, (w1, w2), d1, d2 = self._setup()
+        w1["hours_total"] = 15                              # one day with two people
+        run(g, pid, "schedule %s %s 08:00" % (w1["id"], fmt(d1)))
+        run(g, pid, "schedule %s %s 08:00" % (w2["id"], fmt(d2)))
+        run(g, pid, "notify %s" % w1["id"])
+        run(g, pid, "brief %s" % w1["id"])
+        tech = comp["employees"][w1["crew"][0]]
+        tech["slacking"] = 5                                # loses 4 work hours; 2 h overtime makes up for it
+        cash = comp["cash"]
+        while g.s["day"] <= d1:
+            run(g, pid, "end")
+        self.assertIn(w1["status"], ("completed", "invoiced", "paid"), "finished in its own slot")
+        self.assertEqual(w2["status"], "scheduled", "the next job keeps its slot")
+        self.assertEqual(w2["scheduled"], d2)
+        ot = [x for x in comp["ledger"] if x["text"].startswith("Overtime %s" % w1["id"])]
+        self.assertTrue(ot, "overtime is paid")
+        hourly = sum(co.hourly_wage(g, comp["employees"][e]) for e in w1["crew"])
+        self.assertAlmostEqual(-ot[0]["amount"], round(2 * hourly * 1.25, 2), places=1)
+        self.assertLessEqual(tech["overtime"], 2, "at most 2 hours a day")
+
+    def test_jobs_missed_more_than_once_get_priority(self):
+        from cyc import scheduling as sch
+        g, pid, comp, (w1, w2), d1, d2 = self._setup()
+        run(g, pid, "schedule %s %s 08:00" % (w1["id"], fmt(d2)))
+        run(g, pid, "schedule %s %s 13:00" % (w2["id"], fmt(d2)))
+        w2["missed"] = [{"day": 0, "hour": 0, "why": "x"}, {"day": 0, "hour": 0, "why": "y"}]
+        w2["replanned"] = 1
+        w1["hours_total"] = w1["hours_done"] + 16           # w1 grows into w2's time
+        co.resolve_overruns(g, comp)
+        self.assertEqual(w2["scheduled"], d2, "the job that was missed twice keeps its slot")
+        self.assertEqual(w2.get("start_hour"), 5)
+        self.assertNotEqual((w1["scheduled"], w1.get("start_hour")), (d2, 0), "the other job moves")
+        self.assertFalse([1 for w, h, _ in sch.overlaps(g, comp) if h])
 
     def test_existing_overlaps_are_rebalanced_once_on_loading(self):
         import copy
