@@ -1291,15 +1291,10 @@ def _set_schedule(g, comp, w, d, h):
     if changed:
         w["informed"] = False
         w["briefed"] = False
-        from . import commands_rental, provision
+        from . import commands_rental
         moved = commands_rental.follow_job(g, comp, w, quiet=True)
-        try:
-            v = provision.vehicle(g, comp, w)
-            moved += ([v] if v else []) + provision.tools(g, comp, w)
-        except Exception:
-            pass
         if moved:
-            return _schedule_message(g, comp, w, d, h, late) + "\nArranged: %s." % "; ".join(moved)
+            return _schedule_message(g, comp, w, d, h, late) + "\nRental moved along: %s." % "; ".join(moved)
     return _schedule_message(g, comp, w, d, h, late)
 
 

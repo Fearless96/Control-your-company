@@ -1083,14 +1083,9 @@ def dispatch(g, comp, reason="", quiet=False):
 
 
 def resolve_overruns(g, comp):
-    """After a working day (called once the date has moved on): vans and equipment for the planning,
-    fix overlaps, then vans and equipment for the jobs that moved."""
-    from . import provision
-    provision.equip_all(g, comp)
-    changes = dispatch(g, comp)
-    if changes:
-        provision.equip_all(g, comp)
-    return changes
+    """After a working day (called once the date has moved on). Nothing is rented here: only a rebalance
+    arranges vans and equipment (rentals that belong to a moved job move along with it)."""
+    return dispatch(g, comp)
 
 
 def rebalance(g, comp):

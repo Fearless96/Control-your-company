@@ -1862,6 +1862,18 @@ class Overruns(unittest.TestCase):
         provision.equip_all(g, comp)
         self.assertEqual(w1["vehicle"], own)
 
+    def test_only_a_rebalance_rents(self):
+        from cyc import commands_rental as cr
+        g, pid, comp, (w1, w2), d1, d2 = self._setup()
+        big = next(j for j, x in data.JOBS.items() if x["cargo"] == 2 and x["field"] in comp["fields"] and not x["system"])
+        w2["job"] = big
+        vans, tools = len(comp["vehicles"]), len(cr.state(comp))
+        run(g, pid, "schedule %s %s 08:00" % (w2["id"], fmt(d2)))
+        run(g, pid, "end")
+        self.assertEqual((len(comp["vehicles"]), len(cr.state(comp))), (vans, tools), "new work: nothing rented by itself")
+        run(g, pid, "rebalance")
+        self.assertGreater(len(comp["vehicles"]), vans, "the rebalance rents the van it needs")
+
     def test_combustion_van_in_a_zero_emission_zone_risks_a_fine(self):
         from cyc import world
         g, pid, comp, (w1, w2), d1, d2 = self._setup()
