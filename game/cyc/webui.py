@@ -171,7 +171,7 @@ class App:
 
     # --- start screen actions
     def home(self):
-        return {"version": VERSION, "name": GAME_NAME, "saves": [{"name": n, "time": t} for n, t in storage.list_saves()],
+        return {"version": VERSION, "name": GAME_NAME, "saves": [{"name": n, "time": t, "back": bool(storage.backups(n))} for n, t in storage.list_saves()],
                 "settings": {k: self.settings.get(k) for k in ("player_name", "port", "auto_update", "last_host")},
                 "fields": {f: data.FIELDS[f]["name"] for f in data.ROOT_FIELDS}, "cities": sorted(data.CITIES),
                 "default_city": data.DEFAULT_CITY, "session": self.session_info(), "update": self.update_info,
@@ -359,6 +359,12 @@ def route_api(app, method, route, body, qs):
     if route == "load" and method == "POST":
         app.load_game(body)
         return {"ok": True}
+    if route == "rollback" and method == "POST":
+        from .util import fmt_day
+        if app.session and getattr(app.session, "save_name", None) == body["save"]:
+            app.end_session()
+        day = storage.rollback(body["save"])
+        return {"ok": True, "day": fmt_day(day)}
     if route == "host" and method == "POST":
         app.host_game(body)
         return {"ok": True}

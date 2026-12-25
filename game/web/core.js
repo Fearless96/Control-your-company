@@ -239,10 +239,11 @@ async function renderHome(tab) {
       <div class="grid2"><label class="f"><span>Start in field</span><select name="field">${fieldOpts}</select></label><label class="f"><span>Home city</span><select name="city">${cityOpts}</select></label></div>
       <p class="small muted">You start with a certified technician, an apprentice, a compact van, basic tools and €50,000 in the Republic of Kaldoria.</p>
       <button class="btn primary lg" style="width:100%" data-go="new">Found company &amp; start</button>`;
-  if (tab === 'load') body = (singleSaves.length ? singleSaves.map((s) => `<div class="save-row" data-load="${esc(s.name)}"><b class="grow">${esc(s.name)}</b><span class="small muted">${esc(s.time)}</span><button class="btn sm primary">Play</button></div>`).join('') : '<div class="empty">No saved games yet.</div>');
+  if (tab === 'load') body = (singleSaves.length ? singleSaves.map((s) => `<div class="save-row" data-load="${esc(s.name)}"><b class="grow">${esc(s.name)}</b><span class="small muted">${esc(s.time)}</span>${s.back ? `<button class="btn sm" data-back="${esc(s.name)}" title="Go back to the end of the previous game day">⟲ 1 day back</button>` : ''}<button class="btn sm primary">Play</button></div>`).join('') : '<div class="empty">No saved games yet.</div>');
   if (tab === 'host') body = `<label class="f"><span>Your name</span><input name="name" value="${esc(st.player_name || '')}"></label>
       <div class="grid2"><label class="f"><span>New game name</span><input name="game" placeholder="friday_night"></label><label class="f"><span>Port</span><input name="port" value="${esc(st.port || 47474)}"></label></div>
       ${mpSaves.length ? `<label class="f"><span>…or continue a saved multiplayer game</span><select name="save"><option value="">(new game)</option>${mpSaves.map((s) => `<option>${esc(s.name)}</option>`).join('')}</select></label>` : ''}
+      ${mpSaves.some((s) => s.back) ? `<div class="flex small" style="margin:-4px 0 10px;flex-wrap:wrap"><span class="muted">Roll a multiplayer game back one day:</span>${mpSaves.filter((s) => s.back).map((s) => `<button class="btn sm" data-back="${esc(s.name)}">⟲ ${esc(s.name)}</button>`).join('')}</div>` : ''}
       <p class="small muted">Up to 4 players, on phones and computers. Friends on your network find the game automatically (your address: <b>${esc(HOME.lan_ip)}</b>). Over the internet: forward TCP port ${esc(st.port || 47474)} or use Tailscale / ZeroTier / Radmin VPN.${HOME.platform === 'android' ? ' Keep the app open while you host: the game runs on your phone.' : ''}</p>
       <button class="btn primary lg" style="width:100%" data-go="host">Open lobby</button>`;
   if (tab === 'join') body = `<label class="f"><span>Your name</span><input name="name" value="${esc(st.player_name || '')}"></label>
@@ -260,6 +261,11 @@ async function renderHome(tab) {
       <div class="flex" style="margin-top:16px"><span class="grow"></span><button class="btn sm" data-go="quit">Quit game</button></div></div></div>`;
   $$('[data-tab]').forEach((a) => { a.onclick = () => renderHome(a.dataset.tab); });
   $$('[data-load]').forEach((r) => { r.onclick = () => homeAction('load', { save: r.dataset.load }); });
+  $$('[data-back]').forEach((b) => { b.onclick = async (e) => {
+    e.stopPropagation();
+    if (!(await confirmBox(`Roll "${b.dataset.back}" back one game day? Everything after the end of the previous day is lost.`))) return;
+    try { const r = await api.post('rollback', { save: b.dataset.back }); toast(`Back at ${r.day}.`); HOME = await api.get('home'); renderHome('load'); } catch (err) { toast(err.message || String(err), 'error'); }
+  }; });
   $$('[data-go]').forEach((b) => { b.onclick = () => { const o = {}; $$('#homeBody [name]').forEach((el) => { o[el.name] = el.type === 'checkbox' ? el.checked : el.value; }); homeAction(b.dataset.go, o, b); }; });
   if (tab === 'join') {
     api.get('discover').then((r) => {

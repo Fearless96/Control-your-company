@@ -91,7 +91,7 @@ class Game:
         for comp in self.s["companies"].values():
             co.ensure(comp)
             co.revoke_invalid_complaints(self, comp)
-            co.rebalance_once(self, comp)
+            co.rebalance(self, comp)
 
     # -------------------------------------------------------------- basics
     def new_id(self, prefix):
@@ -192,6 +192,9 @@ class Game:
             s["day"] = d + 1
             if is_workday(s["day"]):
                 break
+        # only now, on the new day, can we see which jobs run into each other
+        for comp in list(s["companies"].values()):
+            co.resolve_overruns(self, comp)
 
     def _report(self, first):
         s = self.s

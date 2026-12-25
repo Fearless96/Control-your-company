@@ -162,8 +162,11 @@ class SinglePlayer(unittest.TestCase):
         g.create_company_for(pid, "Test Techniek", "electrical", "Brightwater")
         comp = g.active(pid)
         tech, appr = list(comp["employees"])
+        from cyc import scheduling as sch
         for day in range(420):
             bot_day(g, pid)
+            if day % 10 == 0:
+                self.assertFalse([(w["id"], h["id"]) for w, h, _ in sch.overlaps(g, g.active(pid)) if h], "the planning never overlaps")
             if day % 7 == 0:
                 run(g, pid, random.choice(EXTRA))
                 cu = next(iter(comp["customers"]))
@@ -1651,7 +1654,7 @@ class Overruns(unittest.TestCase):
         # the first job turns out to be much bigger than planned and runs over into the next day
         g.s["day"] = d1
         w1["status"], w1["started"], w1["hours_total"] = "in_progress", d1, w1["hours_done"] + 40
-        co.resolve_overruns(g, comp, d1 - 1)
+        co.resolve_overruns(g, comp)
         self.assertEqual(w1["status"], "in_progress", "the job that runs over keeps going")
         self.assertEqual(w2["status"], "planning")
         self.assertIsNone(w2["scheduled"])
@@ -1672,10 +1675,25 @@ class Overruns(unittest.TestCase):
         for w in (w1, w2):
             w.update({"status": "in_progress", "scheduled": d1, "started": d1, "start_hour": 0})
         w2["started"] = d1 + 0        # same start: the lower number keeps its place
-        co.resolve_overruns(g, comp, d1 - 1)
+        co.resolve_overruns(g, comp)
         self.assertEqual(w2["status"], "in_progress")
         self.assertTrue(w2.get("resume"))
         self.assertFalse([1 for w, hit, _ in sch.overlaps(g, comp) if hit])
+
+    def test_no_overlaps_after_real_days(self):
+        """The case from the planning board: a job that is behind is replanned from 08:00 on the new day
+        and must not sit on top of a job planned later that morning."""
+        from cyc import scheduling as sch
+        g, pid, comp, (w1, w2), d1, d2 = self._setup()
+        w1["hours_total"] = 16                              # exactly one day with two people
+        run(g, pid, "schedule %s %s 08:00" % (w1["id"], fmt(d1)))
+        run(g, pid, "schedule %s %s 08:00" % (w2["id"], fmt(d2)))
+        self.assertFalse([1 for w, h, _ in sch.overlaps(g, comp) if h])
+        comp["employees"][w1["crew"][0]]["slacking"] = 5    # the technician slacks: the job falls behind
+        while g.s["day"] < d2 + 3:
+            run(g, pid, "end")
+            self.assertFalse([(w["id"], h["id"]) for w, h, _ in sch.overlaps(g, comp) if h], "no overlaps on %d" % g.s["day"])
+        self.assertTrue(w2["status"] == "planning" or w2["scheduled"] is None or w2.get("bumped") or w2["status"] != "scheduled")
 
     def test_existing_overlaps_are_rebalanced_once_on_loading(self):
         import copy
@@ -1692,6 +1710,48 @@ class Overruns(unittest.TestCase):
         self.assertGreaterEqual(c2["workorders"][w2["id"]]["scheduled"], d1)
         self.assertTrue(any(m["subject"] == "Planning rebalanced" for m in c2["inbox"]))
         self.assertTrue(any(m["subject"].startswith("New appointment") for m in c2["outbox"]))
+
+
+class RollBack(unittest.TestCase):
+    def test_previous_days_are_kept_and_rolled_back(self):
+        import tempfile
+        from cyc import storage
+        tmp = tempfile.mkdtemp()
+        old = {k: os.environ.get(k) for k in ("XDG_DATA_HOME", "APPDATA")}
+        os.environ["XDG_DATA_HOME"] = os.environ["APPDATA"] = tmp
+        storage._saved_day.clear()
+        try:
+            random.seed(71)
+            g = Game(mode="single")
+            pid = g.add_player("R")
+            g.connected = {pid}
+            g.create_company_for(pid, "Back BV", "electrical", "Brightwater")
+            storage.save_game(g.s, "Back")
+            self.assertRaises(ValueError, storage.rollback, "Back")
+            d0 = g.s["day"]
+            run(g, pid, "end")
+            storage.save_game(g.s, "Back")
+            storage.save_game(g.s, "Back")           # saving again on the same day keeps nothing extra
+            d1 = g.s["day"]
+            run(g, pid, "end")
+            storage.save_game(g.s, "Back")
+            self.assertEqual([d for d, _ in storage.backups("Back")], [d1, d0])
+            self.assertEqual(storage.rollback("Back"), d1)
+            self.assertEqual(storage.load_game("Back")["day"], d1)
+            self.assertEqual(storage.rollback("Back"), d0)
+            self.assertEqual(storage.load_game("Back")["day"], d0)
+            self.assertEqual(storage.backups("Back"), [])
+            for _ in range(10):                      # only the last 7 days are kept
+                run(g, pid, "end")
+                storage.save_game(g.s, "Back")
+            self.assertEqual(len(storage.backups("Back")), storage.KEEP_DAYS)
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            storage._saved_day.clear()
 
 
 class GameWindow(unittest.TestCase):

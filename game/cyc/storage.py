@@ -46,8 +46,68 @@ def safe_name(name):
     return keep.replace(" ", "_") or "save"
 
 
+KEEP_DAYS = 7          # previous days kept per game for rolling back
+_saved_day = {}
+
+
+def backups_dir():
+    path = os.path.join(saves_dir(), "backups")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def _keep_previous_day(path, name, state):
+    """Before a save that starts a new game day, keep a copy of the save as it was at the end of the day before."""
+    day = state.get("day")
+    prev = _saved_day.get(name)
+    if prev is None and os.path.exists(path):
+        try:
+            with open(path) as f:
+                prev = json.load(f).get("day")
+        except (OSError, ValueError):
+            prev = None
+    _saved_day[name] = day
+    if prev is None or day is None or prev == day or not os.path.exists(path):
+        return
+    import shutil
+    shutil.copyfile(path, os.path.join(backups_dir(), "%s.day%d.json" % (safe_name(name), prev)))
+    for _d, p in backups(name)[KEEP_DAYS:]:
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+
+
+def backups(name):
+    """[(day, path)] of the kept previous days of a game, newest first."""
+    pre = safe_name(name) + ".day"
+    out = []
+    for fn in os.listdir(backups_dir()):
+        if fn.startswith(pre) and fn.endswith(".json") and fn[len(pre):-5].isdigit():
+            out.append((int(fn[len(pre):-5]), os.path.join(backups_dir(), fn)))
+    return sorted(out, reverse=True)
+
+
+def rollback(name):
+    """Go back to the previous kept day of a game. Returns the day it is back at."""
+    path = os.path.join(saves_dir(), safe_name(name) + ".json")
+    with open(path) as f:
+        now = json.load(f).get("day")
+    older = [(d, p) for d, p in backups(name) if now is None or d < now]
+    if not older:
+        raise ValueError("There is no earlier day kept for this game (days are kept from version 1.19.3 on).")
+    day, src = older[0]
+    os.replace(src, path)
+    _saved_day[name] = day
+    for d, p in backups(name):            # days after the one we went back to are gone
+        if d >= day:
+            os.remove(p)
+    return day
+
+
 def save_game(state, name):
     path = os.path.join(saves_dir(), safe_name(name) + ".json")
+    _keep_previous_day(path, name, state)
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
         json.dump(state, f)

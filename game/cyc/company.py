@@ -890,21 +890,22 @@ def process_work(g, comp, day):
                 wo["id"], sch.clock(h0), sch.clock(h1), hours, 100 * wo["hours_done"] / wo["hours_total"]), minor=True)
 
 
-def resolve_overruns(g, comp, day):
+def resolve_overruns(g, comp):
     """After a working day: a job that runs over its planned time keeps going, and the later job it now overlaps
     with is taken off the planning and marked as missed (to plan again). A job that has already started is not
     taken off but continues in the first free time after it."""
     from . import scheduling as sch
-    tomorrow = day + 1
+    today = g.s["day"]                 # the new day: called after the date has moved on
+    day = today - 1
     for wo in comp["workorders"].values():
-        if wo.get("resume") and (wo["status"] != "in_progress" or wo["resume"][0] < tomorrow):
+        if wo.get("resume") and (wo["status"] != "in_progress" or wo["resume"][0] < today):
             wo.pop("resume", None)
     for w, hit, placed in list(sch.overlaps(g, comp)):
         if not hit:
             continue
         why = "%s ran over its planned time" % hit["id"] if hit["status"] == "in_progress" else "overlaps with %s" % hit["id"]
         if w["status"] == "in_progress":
-            free = sch._free_after(g, comp, w, placed, tomorrow)
+            free = sch._free_after(g, comp, w, placed, today)
             if free:
                 w["resume"] = list(free)
                 g.company_event(comp, c("PLANNING", "yellow") + " %s continues %s %s, after %s (%s)." % (
@@ -921,12 +922,9 @@ def resolve_overruns(g, comp, day):
             w["id"], fmt_day(old), why, w["id"]))
 
 
-def rebalance_once(g, comp):
-    """Once per saved game (1.19.2): jobs that ran over and stack on each other are moved to the first free
-    time, in order, so the planning fits again. Customers get the new appointment."""
-    if comp.get("rebalanced"):
-        return []
-    comp["rebalanced"] = 1
+def rebalance(g, comp):
+    """When a game is loaded: jobs that stack on each other are moved to the first free time, in order,
+    so the planning fits again. Customers get the new appointment."""
     from . import scheduling as sch
     moved = []
     day = g.s["day"]
@@ -1087,7 +1085,6 @@ def company_day(g, comp, day):
     # the work itself
     if wd:
         process_work(g, comp, day)
-        resolve_overruns(g, comp, day)
     # rentals whose last day this was are collected now, after the day's work
     commands_rental.collect(g, comp, day)
     # temps: count the booked day, weekly agency bill, bookings that end
