@@ -130,6 +130,9 @@ def swap(g, comp, w, o):
     if ro:
         ro["status"] = "countered"
     _date_complaint(g, comp, o, d1)
+    from . import commands_rental
+    for x in (w, o):
+        commands_rental.follow_job(g, comp, x)
     for x in (w, o):
         if x.get("missed"):
             x["replanned"] = g.s["day"]

@@ -1758,6 +1758,36 @@ class Overruns(unittest.TestCase):
         self.assertNotEqual((w1["scheduled"], w1.get("start_hour")), (d2, 0), "the other job moves")
         self.assertFalse([1 for w, h, _ in sch.overlaps(g, comp) if h])
 
+    def test_rental_moves_with_the_job(self):
+        from cyc import scheduling as sch, commands_rental as cr
+        g, pid, comp, (w1, w2), d1, d2 = self._setup()
+        run(g, pid, "schedule %s %s 08:00" % (w1["id"], fmt(d1)))
+        run(g, pid, "schedule %s %s 08:00" % (w2["id"], fmt(d2)))
+        run(g, pid, "rent small_van %s %s for=%s" % (fmt(d2), fmt(d2), w2["id"]))
+        vid = w2["vehicle"]
+        tool = next(iter(data.TOOLS))
+        run(g, pid, "rent tool %s %s %s for=%s" % (tool, fmt(d2), fmt(d2), w2["id"]))
+        tr = next(r for r in cr.state(comp).values() if r.get("for_wo") == w2["id"])
+        # the first job runs over: w2 is moved automatically, and its rentals go with it
+        g.s["day"] = d1
+        w1["status"], w1["started"], w1["hours_total"] = "in_progress", d1, w1["hours_done"] + 40
+        w1["vehicle"] = next(v for v in comp["vehicles"] if v != vid)
+        co.resolve_overruns(g, comp)
+        days = [d for d, _, _ in sch.slots(g, comp, w2)]
+        self.assertGreater(min(days), d2, "the job was moved later")
+        self.assertEqual(w2["vehicle"], vid)
+        v = comp["vehicles"][vid]
+        self.assertEqual((v["rental_from"], v["rental_until"]), (min(days), max(days) + 1), "the van booking follows")
+        self.assertEqual((tr["start"], tr["end"]), (min(days), max(days)), "the equipment booking follows")
+        # a van that is already delivered: collected today and booked again for the new dates
+        v["status"] = "active"
+        run(g, pid, "schedule %s %s 08:00" % (w2["id"], fmt(max(days) + 7)))
+        self.assertEqual(v["rental_until"], g.s["day"] + 1)
+        nv = comp["vehicles"][w2["vehicle"]]
+        self.assertNotEqual(nv["id"], vid)
+        self.assertEqual(nv["status"], "reserved")
+        self.assertEqual(nv["rental_from"], w2["scheduled"])
+
     def test_back_to_plan_cancels_the_rentals(self):
         from cyc import commands_rental as cr
         g, pid, comp, (w1, w2), d1, d2 = self._setup()

@@ -953,7 +953,7 @@ def dispatch(g, comp, reason="", quiet=False):
     free time from the earliest day they can work, and the customer gets the new appointment. Only a job that
     cannot work for a reason you have to fix (no van, wrong van, no crew...) is taken off the planning as missed.
     Returns the list of changes."""
-    from . import scheduling as sch
+    from . import scheduling as sch, commands_rental as cr
     today = g.s["day"]
     for wo in comp["workorders"].values():
         if wo.get("resume") and (wo["status"] != "in_progress" or wo["resume"][0] < today):
@@ -1036,6 +1036,7 @@ def dispatch(g, comp, reason="", quiet=False):
             if list(free) != list(sch.anchor(g, w) or ()):
                 w["resume"] = list(free)
                 changes.append("%s continues %s %s" % (w["id"], fmt_day(free[0]), sch.clock(free[1])))
+                cr.follow_job(g, comp, w, quiet)
         else:
             old = w["scheduled"]
             w["scheduled"], w["start_hour"] = free
@@ -1044,6 +1045,7 @@ def dispatch(g, comp, reason="", quiet=False):
             if w.pop("bumped", None) is not None:
                 w["informed"] = True                      # the customer gets the new appointment below
             changes.append("%s %s %s %s" % (w["id"], "back on the planning:" if old is None else "moved to", fmt_day(free[0]), sch.clock(free[1])))
+            cr.follow_job(g, comp, w, quiet)
             if cu:
                 sent(g, comp, cu["email"], "New appointment for %s" % w["id"],
                      "Dear %s,\n\nWe will be with you on %s from %s.\n\nKind regards" % (cu["contact"], fmt_day(free[0]), sch.clock(free[1])))

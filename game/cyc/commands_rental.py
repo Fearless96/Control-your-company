@@ -164,6 +164,83 @@ def cmd_rent(g, pid, comp, args, rest):
     return msg
 
 
+def _job_span(g, comp, wo):
+    """First and last day the job works, by its planning."""
+    from . import scheduling as sch
+    if wo["status"] not in ("scheduled", "in_progress") or (wo["scheduled"] is None and wo["status"] != "in_progress"):
+        return None
+    days = [d for d, _, _ in sch.slots(g, comp, wo)]
+    return (min(days), max(days)) if days else None
+
+
+def _vans_for(comp, wo):
+    """Rented vans that belong to this job: booked for it, or a rental van that only this job uses."""
+    out = []
+    for vid, v in comp["vehicles"].items():
+        if v.get("rental_until") is None:
+            continue
+        if v.get("for_wo") == wo["id"]:
+            out.append(vid)
+        elif v.get("for_wo") is None and wo["vehicle"] == vid and not any(
+                o is not wo and o["vehicle"] == vid and o["status"] in ("scheduled", "in_progress") for o in comp["workorders"].values()):
+            out.append(vid)
+    return out
+
+
+def follow_job(g, comp, wo, quiet=False):
+    """The job was moved: move what was rented for it along, so it is there on the new days.
+    A booking that has not been delivered moves to the new dates; a rental that is already running is
+    extended (or shortened) to the new last day, or - when the job now starts later - collected at the end
+    of today and booked again for the new dates. Returns a list of what changed."""
+    vans = _vans_for(comp, wo)
+    if not vans and not any(r.get("for_wo") == wo["id"] and r["status"] in ("booked", "active") for r in state(comp).values()):
+        return []                                         # nothing rented for this job
+    span = _job_span(g, comp, wo)
+    if not span:
+        return []
+    first, last = span
+    day = g.s["day"]
+    out = []
+    for vid in vans:
+        v = comp["vehicles"][vid]
+        name = data.VEHICLES[v["type"]]["name"]
+        if v["status"] == "reserved":
+            if (v.get("rental_from"), v["rental_until"]) != (first, last + 1):
+                v["rental_from"], v["rental_until"] = first, last + 1
+                out.append("%s %s now %s - %s" % (name, vid, fmt_day(first), fmt_day(last)))
+        elif first > day + 1:
+            v["rental_until"] = min(v["rental_until"], day + 1)          # collected at the end of today
+            nid = g.new_id("V")
+            comp["vehicles"][nid] = {"id": nid, "type": v["type"], "status": "reserved", "rental_from": first,
+                                     "rental_until": last + 1, "bought": day, "for_wo": wo["id"]}
+            wo["vehicle"] = nid
+            out.append("%s %s collected today, %s booked %s - %s" % (name, vid, nid, fmt_day(first), fmt_day(last)))
+        else:
+            until = max(day + 1, last + 1)
+            if v["rental_until"] != until:
+                v["rental_until"] = until
+                out.append("%s %s now until %s" % (name, vid, fmt_day(last)))
+    for r in list(state(comp).values()):
+        if r.get("for_wo") != wo["id"] or r["status"] not in ("booked", "active"):
+            continue
+        name = data.TOOLS[r["tool"]]["name"]
+        if r["status"] == "booked":
+            if (r["start"], r["end"]) != (first, last):
+                r["start"], r["end"] = first, last
+                out.append("%s now %s - %s" % (name, fmt_day(first), fmt_day(last)))
+        elif first > day + 1:
+            r["end"] = min(r["end"], day)
+            nid = g.new_id("TR")
+            state(comp)[nid] = dict(r, id=nid, start=first, end=last, status="booked", booked=day)
+            out.append("%s collected today, booked again %s - %s" % (name, fmt_day(first), fmt_day(last)))
+        elif r["end"] != max(day, last):
+            r["end"] = max(day, last)
+            out.append("%s now until %s" % (name, fmt_day(r["end"])))
+    if out and not quiet:
+        g.company_event(comp, c("RENTAL", "cyan") + " Moved with %s: %s." % (wo["id"], "; ".join(out)))
+    return out
+
+
 def cancel_for_wo(g, comp, wo):
     """Cancel what was rented for a work order: bookings that have not started are cancelled free of charge,
     running rentals are collected at the end of today. Returns what was cancelled."""

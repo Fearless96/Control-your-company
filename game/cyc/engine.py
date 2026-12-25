@@ -1272,6 +1272,10 @@ def _set_schedule(g, comp, w, d, h):
     if changed:
         w["informed"] = False
         w["briefed"] = False
+        from . import commands_rental
+        moved = commands_rental.follow_job(g, comp, w, quiet=True)
+        if moved:
+            return _schedule_message(g, comp, w, d, h, late) + "\nRental moved along: %s." % "; ".join(moved)
     return _schedule_message(g, comp, w, d, h, late)
 
 
