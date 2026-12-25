@@ -97,6 +97,11 @@ def rollback(name):
     if not older:
         raise ValueError("There is no earlier day kept for this game (days are kept from version 1.19.3 on).")
     day, src = older[0]
+    st = load_settings()                  # rolled back by hand: the one-time rollback is not needed any more
+    todo = _pending_rollbacks(st)
+    if name in todo:
+        todo.remove(name)
+        save_settings(st)
     os.replace(src, path)
     _saved_day[name] = day
     for d, p in backups(name):            # days after the one we went back to are gone
@@ -115,7 +120,31 @@ def save_game(state, name):
     return path
 
 
+def _pending_rollbacks(s):
+    """The saves that existed when version 1.19.5 first ran: they go back one day once (the planning fix of
+    1.19.4 is then applied to that day). Games started later are never rolled back automatically."""
+    if "rollback_1195" not in s:
+        s["rollback_1195"] = [n for n, _t in list_saves() if backups(n)]
+        save_settings(s)
+    return s["rollback_1195"]
+
+
+def one_time_rollback(name):
+    """Roll an existing save back one game day the first time it is loaded with this version. Returns the day or None."""
+    s = load_settings()
+    todo = _pending_rollbacks(s)
+    if name not in todo:
+        return None
+    todo.remove(name)
+    save_settings(s)
+    try:
+        return rollback(name)
+    except (ValueError, OSError):
+        return None
+
+
 def load_game(name):
+    one_time_rollback(name)
     path = os.path.join(saves_dir(), safe_name(name) + ".json")
     with open(path) as f:
         return json.load(f)

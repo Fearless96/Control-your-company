@@ -34,6 +34,10 @@ MAX_NOTES = 400
 
 
 # ------------------------------------------------------------------ backends
+# the game quits when nothing has been heard from the window for this long (a hidden or minimised browser
+# tab may only send its heartbeat now and then, so this is generous; closing the window quits sooner)
+IDLE_LIMIT = 45 * 60
+
 class LocalSession:
     """A single player game running inside this process."""
     kind = "single"
@@ -259,15 +263,21 @@ class App:
         self.settings["last_host"] = host
         storage.save_settings(self.settings)
 
-    # --- watchdog: quit when the window has been closed for a while
-    def watchdog(self, idle=150):
+    # --- watchdog: quit when the window was closed. Every screen (also the menu) sends a heartbeat, and
+    # closing the window says goodbye; a reload says goodbye too but is back within seconds, so wait a little.
+    BYE_GRACE = 25
+
+    def watchdog(self, idle=IDLE_LIMIT, tick=5):
         last = time.monotonic()
-        while not self.stopping.wait(5):
+        while not self.stopping.wait(tick):
             now = time.monotonic()
-            if now - last > 20:          # the computer was asleep: give the window time to come back
+            if now - last > max(20, 4 * tick):          # the computer was asleep: give the window time to come back
                 self.last_hit = now
             last = now
-            if now - self.last_hit > idle:
+            bye = getattr(self, "bye_at", None)
+            if bye is not None and self.last_hit <= bye and now - bye > self.BYE_GRACE:
+                self.shutdown()
+            elif now - self.last_hit > idle:
                 self.shutdown()
 
     def shutdown(self):
@@ -351,6 +361,9 @@ def route_api(app, method, route, body, qs):
     s = app.session
     if route == "home":
         return app.home()
+    if route == "bye" and method == "POST":
+        app.bye_at = time.monotonic()
+        return {"ok": True}
     if route == "static":
         return uistate.static_data()
     if route == "new" and method == "POST":
@@ -466,7 +479,8 @@ def make_app(settings, port=0):
     return app
 
 
-def serve(settings, port=0, open_browser=True, log=print, idle=150):
+def serve(settings, port=0, open_browser=True, log=print, idle=None):
+    idle = IDLE_LIMIT if idle is None else idle
     app = make_app(settings, port)
     httpd, url = app.httpd, app.url
     if settings.get("auto_update") and not os.path.exists(os.path.join(os.path.dirname(WEB_DIR), "..", ".git")):

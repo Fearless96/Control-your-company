@@ -221,6 +221,9 @@ const themeSelect = () => { const t = PREF.get('theme', 'system'); return `<sele
 
 // ---------------------------------------------------------------- start screen
 let HOME = null;
+// heartbeat: keeps the game running on every screen, the menu included
+setInterval(() => { if (KEY) api.get('ping').catch(() => {}); }, 30000);
+window.addEventListener('pagehide', () => { try { fetch('/api/bye', { method: 'POST', keepalive: true, headers: { 'X-Token': KEY || '', 'Content-Type': 'application/json' }, body: '{}' }); } catch (e) { /* closing anyway */ } });
 async function renderHome(tab) {
   try { HOME = await api.get('home'); } catch (e) { $('#app').innerHTML = `<div class="login"><div class="box"><div class="logo">Control your Company</div><p>${esc(e.message)}</p></div></div>`; return; }
   if (HOME.session) return enterGame();

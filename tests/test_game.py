@@ -1749,6 +1749,43 @@ class Overruns(unittest.TestCase):
         self.assertTrue(any(m["subject"].startswith("New appointment") for m in c2["outbox"]))
 
 
+class StaysRunning(unittest.TestCase):
+    def test_menu_does_not_quit_and_closing_the_window_does(self):
+        import tempfile, time as _t, threading
+        from cyc import webui, storage
+        tmp = tempfile.mkdtemp()
+        old = {k: os.environ.get(k) for k in ("XDG_DATA_HOME", "APPDATA")}
+        os.environ["XDG_DATA_HOME"] = os.environ["APPDATA"] = tmp
+        try:
+            app = webui.make_app(storage.load_settings(), 0)
+            self.assertGreaterEqual(webui.IDLE_LIMIT, 30 * 60, "a quiet menu or a hidden tab does not quit the game")
+            app.BYE_GRACE = 0.3
+            th = threading.Thread(target=app.watchdog, args=(webui.IDLE_LIMIT, 0.05), daemon=True)
+            th.start()
+            for _ in range(10):                      # heartbeats from the menu
+                webui.route_api(app, "GET", "ping", {}, {})
+                app.last_hit = _t.monotonic()
+                _t.sleep(0.05)
+            self.assertFalse(app.stopping.is_set())
+            # a reload: goodbye, then the window is back quickly
+            app.last_hit = _t.monotonic()
+            webui.route_api(app, "POST", "bye", {}, {})
+            _t.sleep(0.1)
+            app.last_hit = _t.monotonic()
+            _t.sleep(0.5)
+            self.assertFalse(app.stopping.is_set(), "a reload does not quit")
+            # the window is closed: goodbye and nothing after it
+            webui.route_api(app, "POST", "bye", {}, {})
+            th.join(3)
+            self.assertTrue(app.stopping.is_set(), "closing the window quits")
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+
 class RollBack(unittest.TestCase):
     def test_previous_days_are_kept_and_rolled_back(self):
         import tempfile
@@ -1763,6 +1800,9 @@ class RollBack(unittest.TestCase):
             pid = g.add_player("R")
             g.connected = {pid}
             g.create_company_for(pid, "Back BV", "electrical", "Brightwater")
+            st = storage.load_settings()
+            st["rollback_1195"] = []                  # the one-time rollback has already been done
+            storage.save_settings(st)
             storage.save_game(g.s, "Back")
             self.assertRaises(ValueError, storage.rollback, "Back")
             d0 = g.s["day"]
@@ -1782,6 +1822,22 @@ class RollBack(unittest.TestCase):
                 run(g, pid, "end")
                 storage.save_game(g.s, "Back")
             self.assertEqual(len(storage.backups("Back")), storage.KEEP_DAYS)
+            # games that existed when this version first ran go back one day, once
+            st = storage.load_settings()
+            st.pop("rollback_1195")
+            storage.save_settings(st)
+            expect = storage.backups("Back")[0][0]   # the end of the previous game day
+            self.assertLess(expect, g.s["day"])
+            self.assertEqual(storage.load_game("Back")["day"], expect)
+            after = storage.load_game("Back")["day"]
+            self.assertEqual(storage.load_game("Back")["day"], after, "only once")
+            g2 = Game(mode="single")
+            p2 = g2.add_player("N")
+            g2.create_company_for(p2, "New BV", "electrical", "Brightwater")
+            storage.save_game(g2.s, "New")
+            run(g2, p2, "end")
+            storage.save_game(g2.s, "New")
+            self.assertEqual(storage.load_game("New")["day"], g2.s["day"], "new games are not rolled back")
         finally:
             for k, v in old.items():
                 if v is None:
