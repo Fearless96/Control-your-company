@@ -45,7 +45,8 @@ def newer(remote, local=VERSION):
 def check():
     """Return the remote version string, or None when offline."""
     try:
-        return _get(VERSION_URL, timeout=6).decode().strip()
+        import time    # a fresh answer: the plain address is cached for minutes after a push
+        return _get(VERSION_URL + "?t=%d" % time.time(), timeout=6).decode().strip()
     except Exception:
         return None
 

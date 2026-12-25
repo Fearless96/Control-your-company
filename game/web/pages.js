@@ -514,6 +514,19 @@ route(/^\/planning$/, () => {
     el.addEventListener('dragstart', (e) => { const from = el.closest('td.cell'); e.dataTransfer.setData('text/plain', el.dataset.wo + '|' + ((from && from.dataset.emp) || '')); e.dataTransfer.effectAllowed = 'move'; });
     el.addEventListener('click', () => { location.hash = '#/wo/' + el.dataset.wo; });
   });
+  // drop a planned job back on 'To plan': it is taken off the planning and its rentals are cancelled
+  const poolEl = $('.plan-pool', pc);
+  if (poolEl) {
+    poolEl.addEventListener('dragover', (e) => { e.preventDefault(); poolEl.classList.add('over'); });
+    poolEl.addEventListener('dragleave', () => poolEl.classList.remove('over'));
+    poolEl.addEventListener('drop', (e) => {
+      e.preventDefault(); poolEl.classList.remove('over');
+      const [woId] = e.dataTransfer.getData('text/plain').split('|'); const w = c.workorders[woId];
+      if (!w || w.scheduled == null) return;
+      if (w.status === 'in_progress') { toast('Work has started; it cannot go back to To plan.', 'error'); return; }
+      run(`unplan ${woId}`);
+    });
+  }
   $$('td.cell[data-day]', pc).forEach((td) => {
     const tr = $('.track', td);
     const hourAt = (e) => { const r = tr.getBoundingClientRect(); return Math.max(0, Math.min(H - 1, Math.floor(((e.clientX - r.left) / r.width) * H))); };

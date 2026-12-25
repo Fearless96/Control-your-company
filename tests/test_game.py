@@ -1646,7 +1646,7 @@ class Overruns(unittest.TestCase):
             wos.append(w)
         return g, pid, comp, wos, d1, d2
 
-    def test_overrun_takes_the_next_job_off_and_marks_it_missed(self):
+    def test_overrun_moves_the_next_job_to_the_first_free_time(self):
         from cyc import scheduling as sch
         g, pid, comp, (w1, w2), d1, d2 = self._setup()
         run(g, pid, "schedule %s %s 08:00" % (w1["id"], fmt(d1)))
@@ -1655,19 +1655,13 @@ class Overruns(unittest.TestCase):
         # the first job turns out to be much bigger than planned and runs over into the next day
         g.s["day"] = d1
         w1["status"], w1["started"], w1["hours_total"] = "in_progress", d1, w1["hours_done"] + 40
+        outbox = len(comp["outbox"])
         co.resolve_overruns(g, comp)
         self.assertEqual(w1["status"], "in_progress", "the job that runs over keeps going")
-        self.assertEqual(w2["status"], "planning")
-        self.assertIsNone(w2["scheduled"])
-        self.assertIn("%s ran over" % w1["id"], w2["missed"][-1]["why"])
-        self.assertTrue(co.missed_open(w2, g.s["day"]))
-        self.assertFalse(w2["informed"], "the customer must hear the new date")
-        # planning it again puts it after the job that ran over, and it does not overlap again
-        out = run(g, pid, "schedule %s first" % w2["id"])
-        self.assertIn("scheduled", out)
-        self.assertGreater(w2["scheduled"], sch.end_day(g, comp, w1) - 1)
+        self.assertEqual(w2["status"], "scheduled", "the next job is moved, not dropped")
+        self.assertGreaterEqual(w2["scheduled"], sch.end_day(g, comp, w1), "after the job that ran over")
+        self.assertTrue(any(m["subject"].startswith("New appointment for %s" % w2["id"]) for m in comp["outbox"][outbox:]))
         self.assertFalse([1 for w, hit, _ in sch.overlaps(g, comp) if hit])
-        self.assertFalse(co.missed_open(w2, g.s["day"]), "replanning deals with it")
 
     def test_started_job_is_pushed_back_not_taken_off(self):
         from cyc import scheduling as sch
@@ -1730,6 +1724,44 @@ class Overruns(unittest.TestCase):
         self.assertEqual(w2["scheduled"], d2, "the job that was missed twice keeps its slot")
         self.assertEqual(w2.get("start_hour"), 5)
         self.assertNotEqual((w1["scheduled"], w1.get("start_hour")), (d2, 0), "the other job moves")
+        self.assertFalse([1 for w, h, _ in sch.overlaps(g, comp) if h])
+
+    def test_back_to_plan_cancels_the_rentals(self):
+        from cyc import commands_rental as cr
+        g, pid, comp, (w1, w2), d1, d2 = self._setup()
+        run(g, pid, "schedule %s %s 08:00" % (w2["id"], fmt(d2)))
+        out = run(g, pid, "rent small_van %s %s for=%s" % (fmt(d2), fmt(d2 + 1), w2["id"]))
+        vid = w2["vehicle"]
+        self.assertEqual(comp["vehicles"][vid]["status"], "reserved")
+        run(g, pid, "rent tool %s %s %s for=%s" % (next(iter(data.TOOLS)), fmt(d2), fmt(d2), w2["id"]))
+        out = run(g, pid, "unplan %s" % w2["id"])
+        self.assertIn("back on 'To plan'", out)
+        self.assertEqual(w2["status"], "planning")
+        self.assertIsNone(w2["scheduled"])
+        self.assertNotIn(vid, comp["vehicles"], "the van booking is cancelled")
+        self.assertIsNone(w2["vehicle"])
+        self.assertTrue(all(r["status"] == "cancelled" for r in cr.state(comp).values() if r.get("for_wo") == w2["id"]))
+        self.assertTrue(any(m["subject"] == "Appointment %s" % w2["id"] for m in comp["outbox"]))
+        # a rental that is already running is collected at the end of today
+        run(g, pid, "schedule %s first" % w2["id"])
+        run(g, pid, "rent small_van 3 for=%s" % w2["id"])
+        v2 = w2["vehicle"]
+        run(g, pid, "unplan %s" % w2["id"])
+        self.assertEqual(comp["vehicles"][v2]["rental_until"], g.s["day"] + 1)
+        # started work cannot go back
+        w1.update({"status": "in_progress", "scheduled": g.s["day"], "started": g.s["day"]})
+        self.assertIn("already started", run(g, pid, "unplan %s" % w1["id"]))
+
+    def test_older_jobs_go_first_and_missed_jobs_come_back(self):
+        from cyc import scheduling as sch
+        g, pid, comp, (w1, w2), d1, d2 = self._setup()
+        run(g, pid, "schedule %s %s 08:00" % (w1["id"], fmt(d1)))
+        # w2 was taken off earlier (old version) and its deadline is long past
+        w2.update({"status": "planning", "scheduled": None, "bumped": {"day": 0, "by": "WO1", "was": d1}})
+        w2["promised"] = g.s["day"] - 40
+        co.resolve_overruns(g, comp)
+        self.assertEqual(w2["status"], "scheduled", "the missed job is planned again automatically")
+        self.assertEqual(w2["scheduled"], g.s["day"], "and as early as possible: it goes before newer jobs")
         self.assertFalse([1 for w, h, _ in sch.overlaps(g, comp) if h])
 
     def test_existing_overlaps_are_rebalanced_once_on_loading(self):

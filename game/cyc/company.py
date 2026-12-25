@@ -925,79 +925,152 @@ def overtime(g, comp, wo, crew, day, planned_after, ot_used):
     return ot
 
 
-def resolve_overruns(g, comp):
-    """After a working day: a job that runs over its planned time keeps going, and the later job it now overlaps
-    with is taken off the planning and marked as missed (to plan again). A job that has already started is not
-    taken off but continues in the first free time after it."""
+# blockers that solve themselves (wait for them) and blockers you have to fix (the job is taken off the planning)
+WAITABLE = ("materials not delivered", "vehicle not delivered yet", "rental van is booked", "no crew available",
+            "tool missing or in use", "the crew or van is busy")
+
+
+def deadline(wo):
+    """The last start the customer accepts: one month (31 days) after the agreed start."""
+    from .util import add_months
+    return add_months(wanted_day(wo), 1)
+
+
+def _earliest(g, comp, wo, today):
+    """The first day this job can work, judging by its materials."""
+    d = today
+    if not wo["materials_ready"] and wo.get("po"):
+        po = comp["pos"].get(wo["po"])
+        if po:
+            d = max(d, po["promised"] if po["promised"] >= today else today + 1)
+    return d
+
+
+def dispatch(g, comp, reason="", quiet=False):
+    """Keep the planning valid every night: no job overlaps another of the same crew or van, and the jobs that
+    are closest to (or past) their deadline - the agreed start + 31 days - go first, so a job that already
+    missed its slot is never pushed further back. Jobs that still fit keep their time; others move to the first
+    free time from the earliest day they can work, and the customer gets the new appointment. Only a job that
+    cannot work for a reason you have to fix (no van, wrong van, no crew...) is taken off the planning as missed.
+    Returns the list of changes."""
     from . import scheduling as sch
-    today = g.s["day"]                 # the new day: called after the date has moved on
-    day = today - 1
+    today = g.s["day"]
     for wo in comp["workorders"].values():
         if wo.get("resume") and (wo["status"] != "in_progress" or wo["resume"][0] < today):
             wo.pop("resume", None)
-    for w, hit, placed in list(sch.overlaps(g, comp)):
-        if not hit:
-            continue
-        why = "%s ran over its planned time" % hit["id"] if hit["status"] == "in_progress" else "overlaps with %s" % hit["id"]
-        if w["status"] == "in_progress":
-            free = sch._free_after(g, comp, w, placed, today)
-            if free:
-                w["resume"] = list(free)
-                g.company_event(comp, c("PLANNING", "yellow") + " %s continues %s %s, after %s (%s)." % (
-                    w["id"], fmt_day(free[0]), sch.clock(free[1]), hit["id"], why))
-            continue
-        old = w["scheduled"]
-        if hit["status"] != "in_progress" and old >= today and not sch.blocked_today(g, comp, w):
-            # nothing ran over: the plan changed (crew left, notice period...). Move it to the first free time.
-            free = sch._free_after(g, comp, w, placed, old)
-            if free:
-                w["scheduled"], w["start_hour"] = free
-                cu = comp["customers"].get(w["customer"])
-                if cu:
-                    sent(g, comp, cu["email"], "New appointment for %s" % w["id"],
-                         "Dear %s,\n\nWe have to move your appointment to %s from %s." % (cu["contact"], fmt_day(free[0]), sch.clock(free[1])))
-                g.company_event(comp, c("PLANNING", "yellow") + " %s moved from %s to %s %s (%s); the customer was told." % (
-                    w["id"], fmt_day(old), fmt_day(free[0]), sch.clock(free[1]), why))
+    jobs = [w for w in comp["workorders"].values()
+            if (w["status"] in sch.ACTIVE and w["scheduled"] is not None)
+            or (w["status"] == "planning" and w.get("bumped") and w.get("crew"))]
+
+    def blockers(w):
+        try:
+            return wo_blockers(g, comp, w, today)[0]
+        except Exception:
+            return []
+
+    info = {}
+    for w in jobs:
+        a = sch.anchor(g, w) if w["scheduled"] is not None else None
+        bl = blockers(w) if (a is None or a[0] == today) else []
+        fix = [b for b in bl if not any(b.startswith(x) for x in WAITABLE)]
+        info[w["id"]] = (a, bl, fix)
+
+    def key(w):
+        a, bl, fix = info[w["id"]]
+        running = w["status"] == "in_progress" and not bl
+        return (0 if running else 1 if not bl else 2, 0 if sch.priority(w) else 1, deadline(w),
+                (a or (today, 0))[0], (a or (today, 0))[1], int(w["id"][2:]))
+
+    placed, changes = [], []
+    cache = {}
+
+    def sl(o):
+        if o["id"] not in cache:
+            cache[o["id"]] = sch.slots(g, comp, o) if o["scheduled"] is not None or o["status"] == "in_progress" else []
+        return cache[o["id"]]
+
+    def busy_for(w):
+        busy = {}
+        for o in placed:
+            if sch._shares(w, o):
+                for d, h0, h1 in sl(o):
+                    busy.setdefault(d, []).append((h0, h1, ["x"], o["id"]))
+        return busy
+
+    for w in sorted(jobs, key=key):
+        a, bl, fix = info[w["id"]]
+        cu = comp["customers"].get(w["customer"])
+        if fix and w["status"] != "in_progress":
+            if w["scheduled"] is None:
+                continue                                  # still waiting for you to fix it
+            if not sch._clash(sl(w), busy_for(w)):
+                placed.append(w)                          # in nobody's way: it stays (tagged MISSED) until you fix it
                 continue
-        note_missed(w, day, w.get("start_hour", 0), "%s (was planned %s)" % (why, fmt_day(old)))
-        w["scheduled"] = None
-        w["start_hour"] = 0
-        w["status"] = "planning"
-        w["informed"] = False
-        w["bumped"] = {"day": day, "by": hit["id"], "was": old}
-        g.company_event(comp, c("MISSED", "red") + " %s (planned %s) is taken off the planning: %s. Plan it again ('schedule %s first') and inform the customer." % (
-            w["id"], fmt_day(old), why, w["id"]))
+            old = w["scheduled"]
+            note_missed(w, today - 1, w.get("start_hour", 0), "%s (was planned %s)" % ("; ".join(fix), fmt_day(old)))
+            w.update({"scheduled": None, "start_hour": 0, "status": "planning", "informed": False,
+                      "bumped": {"day": today, "by": None, "was": old}})
+            cache.pop(w["id"], None)
+            changes.append("%s taken off (%s)" % (w["id"], "; ".join(fix)))
+            if not quiet:
+                g.company_event(comp, c("MISSED", "red") + " %s (planned %s) cannot work: %s. Fix it and plan it again." % (
+                    w["id"], fmt_day(old), "; ".join(fix)))
+            continue
+        mine = sl(w) if w["scheduled"] is not None else []
+        clash = False
+        if mine and not bl:
+            clash = bool(sch._clash(mine, busy_for(w)))
+            if not clash and mine[0][0] >= _earliest(g, comp, w, today):
+                placed.append(w)
+                continue
+        # it has to move: from the earliest moment it can work, but never earlier than its appointment
+        start = _earliest(g, comp, w, today + 1 if bl else today)
+        hour = 0
+        if w["status"] == "scheduled" and w["scheduled"] is not None and w["scheduled"] >= start and not bl:
+            start, hour = w["scheduled"], w.get("start_hour", 0)
+        free = sch._free_after(g, comp, w, placed, start, hour, cache=cache)
+        if not free:
+            placed.append(w)
+            continue
+        if w["status"] == "in_progress":
+            if list(free) != list(sch.anchor(g, w) or ()):
+                w["resume"] = list(free)
+                changes.append("%s continues %s %s" % (w["id"], fmt_day(free[0]), sch.clock(free[1])))
+        else:
+            old = w["scheduled"]
+            w["scheduled"], w["start_hour"] = free
+            w["status"] = "scheduled"
+            w["replanned"] = today
+            if w.pop("bumped", None) is not None:
+                w["informed"] = True                      # the customer gets the new appointment below
+            changes.append("%s %s %s %s" % (w["id"], "back on the planning:" if old is None else "moved to", fmt_day(free[0]), sch.clock(free[1])))
+            if cu:
+                sent(g, comp, cu["email"], "New appointment for %s" % w["id"],
+                     "Dear %s,\n\nWe will be with you on %s from %s.\n\nKind regards" % (cu["contact"], fmt_day(free[0]), sch.clock(free[1])))
+            if not quiet:
+                late = days_too_late(free[0], wanted_day(w))
+                g.company_event(comp, c("PLANNING", "yellow") + " %s %s %s %s%s%s; the customer was told." % (
+                    w["id"], "planned again on" if old is None else "moved from %s to" % fmt_day(old), fmt_day(free[0]), sch.clock(free[1]),
+                    " (%s)" % "; ".join(bl) if bl else "", c(" - %d day(s) past the 31 days" % late, "red") if late else ""))
+        cache.pop(w["id"], None)
+        placed.append(w)
+    return changes
+
+
+def resolve_overruns(g, comp):
+    """After a working day (called once the date has moved on)."""
+    return dispatch(g, comp)
 
 
 def rebalance(g, comp):
-    """When a game is loaded: jobs that stack on each other are moved to the first free time, in order,
-    so the planning fits again. Customers get the new appointment."""
-    from . import scheduling as sch
-    moved = []
-    day = g.s["day"]
-    for w, hit, placed in list(sch.overlaps(g, comp)):
-        if not hit:
-            continue
-        a = sch.anchor(g, w) or (day, 0)
-        free = sch._free_after(g, comp, w, placed, max(day, a[0]), a[1] if a[0] >= day else 0)
-        if not free:
-            continue
-        if w["status"] == "in_progress":
-            w["resume"] = list(free)
-        else:
-            w["scheduled"], w["start_hour"] = free
-            w["replanned"] = day
-        moved.append("%s to %s %s" % (w["id"], fmt_day(free[0]), sch.clock(free[1])))
-        cu = comp["customers"].get(w["customer"])
-        if cu:
-            sent(g, comp, cu["email"], "New appointment for %s" % w["id"],
-                 "Dear %s,\n\nOur planning ran behind. We will be with you on %s from %s." % (cu["contact"], fmt_day(free[0]), sch.clock(free[1])))
-    if moved:
+    """When a game is loaded: repair the planning (overlaps, jobs that were taken off) by the same rules."""
+    changes = dispatch(g, comp, quiet=True)
+    if changes:
         mail(g, comp, "Control your Company", "Planning rebalanced",
-             "Some jobs ran over their planned time and overlapped. They were moved to the first free time: %s. "
-             "The customers were sent their new appointment." % "; ".join(moved))
-        g.company_event(comp, c("PLANNING", "green") + " Overlapping jobs moved to the first free time: %s." % "; ".join(moved))
-    return moved
+             "The planning was repaired: jobs closest to their deadline go first and nothing overlaps. %s. "
+             "The customers were sent their new appointment." % "; ".join(changes))
+        g.company_event(comp, c("PLANNING", "green") + " Planning repaired: %s." % "; ".join(changes))
+    return changes
 
 
 def complete_workorder(g, comp, wo, crew, day):

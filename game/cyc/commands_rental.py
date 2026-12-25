@@ -164,6 +164,57 @@ def cmd_rent(g, pid, comp, args, rest):
     return msg
 
 
+def cancel_for_wo(g, comp, wo):
+    """Cancel what was rented for a work order: bookings that have not started are cancelled free of charge,
+    running rentals are collected at the end of today. Returns what was cancelled."""
+    day = g.s["day"]
+    out = []
+    for vid, v in list(comp["vehicles"].items()):
+        if v.get("for_wo") == wo["id"] and v.get("rental_until") is not None:
+            if v["status"] == "reserved":
+                comp["vehicles"].pop(vid)
+                out.append("%s booking cancelled (free)" % vid)
+            else:
+                v["rental_until"] = min(v["rental_until"], day + 1)
+                out.append("%s collected at the end of today" % vid)
+            for w in comp["workorders"].values():
+                if w["vehicle"] == vid:
+                    w["vehicle"] = None
+    for r in state(comp).values():
+        if r.get("for_wo") == wo["id"]:
+            if r["status"] == "booked":
+                r["status"] = "cancelled"
+                out.append("%s booking cancelled (free)" % data.TOOLS[r["tool"]]["name"])
+            elif r["status"] == "active":
+                r["end"] = min(r["end"], day)
+                out.append("%s collected at the end of today" % data.TOOLS[r["tool"]]["name"])
+    return out
+
+
+@cmd("Work orders & planning", "unplan <WO>", aliases=("unschedule",))
+def cmd_unplan(g, pid, comp, args, rest):
+    """Take a work order off the planning (back to 'To plan'). What was rented for it is cancelled."""
+    from .engine import _open_wo
+    from . import company as co
+    need(args, "Usage: unplan <WO>")
+    w = _open_wo(comp, args[0])
+    need(w["status"] != "in_progress", "Work on %s has already started; it cannot go back to 'To plan'." % w["id"])
+    need(w["scheduled"] is not None or w.get("bumped"), "%s is not planned" % w["id"])
+    was = w["scheduled"]
+    w.update({"scheduled": None, "start_hour": 0, "status": "planning", "informed": False, "briefed": False})
+    for k in ("bumped", "resume"):
+        w.pop(k, None)
+    w["replanned"] = g.s["day"]
+    cancelled = cancel_for_wo(g, comp, w)
+    cu = comp["customers"].get(w["customer"])
+    if cu and was is not None:
+        co.sent(g, comp, cu["email"], "Appointment %s" % w["id"],
+                "Dear %s,\n\nWe have to change the appointment of %s. We will let you know the new date soon." % (cu["contact"], fmt_day(was)))
+    return "%s is back on 'To plan'.%s%s" % (
+        w["id"], (" Was planned %s; the customer was told a new date follows." % fmt_day(was)) if was is not None else "",
+        (" Rentals: %s." % "; ".join(cancelled)) if cancelled else "")
+
+
 @cmd("Purchasing", "rentals")
 def cmd_rentals(g, pid, comp, args, rest):
     """Your rented vans and equipment."""

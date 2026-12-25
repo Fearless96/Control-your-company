@@ -513,3 +513,5 @@ ol.items { margin: 4px 0 6px; padding-left: 20px; } ol.items li { margin: 2px 0;
 .crew-pick .travel-sel { display: block; margin-top: 4px; font-size: 12px; padding: 2px 4px; height: auto; width: auto; max-width: 100%; }
 
 .badge.late-tag { background: #fde3df; color: #b3321f; border: 1px solid #f1b3a8; white-space: nowrap; }
+
+.plan-pool.over { outline: 2px dashed var(--accent); outline-offset: -4px; background: rgba(30,138,147,.08); }

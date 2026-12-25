@@ -235,7 +235,7 @@ public class MainActivity extends Activity {
 
     String check() {
         try {
-            remoteVersion = new String(download(VERSION_URL, 8000), "UTF-8").trim();
+            remoteVersion = new String(download(VERSION_URL + "?t=" + System.currentTimeMillis(), 8000), "UTF-8").trim();
             return remoteVersion;
         } catch (Exception e) {
             return null;
