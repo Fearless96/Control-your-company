@@ -803,6 +803,12 @@ def process_work(g, comp, day):
             return res[1]
         return wo.get("start_hour", 0) if wo["scheduled"] == day else 0
     active.sort(key=lambda w: (start_hour(w), w["scheduled"], int(w["id"][2:])))
+    # today's planned window of every job (computed before any work is done): the work stays inside it
+    window = {}
+    for wo in active:
+        today_slots = [x for x in sch.slots(g, comp, wo) if x[0] == day]
+        if today_slots:
+            window[wo["id"]] = (today_slots[0][1], today_slots[0][2])
     busy = {}                                    # resource -> hour it is free again today
     units = {t: [0] * q for t, q in commands_rental.tools_on(comp, day).items()}
     ot_used = {}                                 # employee -> overtime hours today
@@ -834,7 +840,14 @@ def process_work(g, comp, day):
                 cancel_workorder(g, comp, wo, "The customer cancelled after %d days of delays." % wo["delay_days"])
             continue
         ids = [e["id"] for e in crew]
-        used = min(sch.HOURS - h0, sch.hours_needed(g, comp, wo, ids))
+        end = window.get(wo["id"], (0, sch.HOURS))[1]
+        if h0 >= end:
+            wo["delay_days"] += 1
+            note_missed(wo, day, start_hour(wo), "the crew or van is busy on another job in its planned time")
+            g.company_event(comp, c("BLOCKED", "red") + " %s (%s): the crew or van is busy on another job in its planned time" % (wo["id"], job["name"]))
+            continue
+        # never longer than planned for today (with fewer people it does less; overtime and the planning catch up)
+        used = min(end - h0, sch.hours_needed(g, comp, wo, ids))
         h1 = h0 + used
         for e in crew:
             busy[e["id"]] = h1
@@ -978,13 +991,14 @@ def dispatch(g, comp, reason="", quiet=False):
         fix = [b for b in bl if not any(b.startswith(x) for x in WAITABLE)]
         info[w["id"]] = (a, bl, fix)
 
-    def key(w):
+    def keep_key(w):
+        # who keeps its time when two jobs overlap: running work, then jobs missed more than once, then the
+        # job that was planned first
         a, bl, fix = info[w["id"]]
-        running = w["status"] == "in_progress" and not bl
-        return (0 if running else 1 if not bl else 2, 0 if sch.priority(w) else 1, deadline(w),
-                (a or (today, 0))[0], (a or (today, 0))[1], int(w["id"][2:]))
+        a = a or (today, 0)
+        return (0 if w["status"] == "in_progress" and not bl else 1, 0 if sch.priority(w) else 1, a[0], a[1], int(w["id"][2:]))
 
-    placed, changes = [], []
+    placed, changes, to_move = [], [], []
     cache = {}
 
     def sl(o):
@@ -1000,9 +1014,9 @@ def dispatch(g, comp, reason="", quiet=False):
                     busy.setdefault(d, []).append((h0, h1, ["x"], o["id"]))
         return busy
 
-    for w in sorted(jobs, key=key):
+    # 1. every job that still fits keeps its time - nothing is pushed aside for another job
+    for w in sorted(jobs, key=keep_key):
         a, bl, fix = info[w["id"]]
-        cu = comp["customers"].get(w["customer"])
         if fix and w["status"] != "in_progress":
             if w["scheduled"] is None:
                 continue                                  # still waiting for you to fix it
@@ -1020,13 +1034,15 @@ def dispatch(g, comp, reason="", quiet=False):
                     w["id"], fmt_day(old), "; ".join(fix)))
             continue
         mine = sl(w) if w["scheduled"] is not None else []
-        clash = False
-        if mine and not bl:
-            clash = bool(sch._clash(mine, busy_for(w)))
-            if not clash and mine[0][0] >= _earliest(g, comp, w, today):
-                placed.append(w)
-                continue
-        # it has to move: from the earliest moment it can work, but never earlier than its appointment
+        if mine and not bl and mine[0][0] >= _earliest(g, comp, w, today) and not sch._clash(mine, busy_for(w)):
+            placed.append(w)
+        else:
+            to_move.append(w)
+
+    # 2. only the jobs that really have to move go to a free gap; the job closest to its deadline chooses first
+    for w in sorted(to_move, key=lambda w: (0 if sch.priority(w) else 1, deadline(w), int(w["id"][2:]))):
+        a, bl, fix = info[w["id"]]
+        cu = comp["customers"].get(w["customer"])
         start = _earliest(g, comp, w, today + 1 if bl else today)
         hour = 0
         if w["status"] == "scheduled" and w["scheduled"] is not None and w["scheduled"] >= start and not bl:

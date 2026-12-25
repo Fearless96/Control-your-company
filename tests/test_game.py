@@ -1761,6 +1761,51 @@ class Overruns(unittest.TestCase):
         self.assertNotEqual((w1["scheduled"], w1.get("start_hour")), (d2, 0), "the other job moves")
         self.assertFalse([1 for w, h, _ in sch.overlaps(g, comp) if h])
 
+    def test_work_stays_in_its_planned_time_and_nothing_moves(self):
+        from cyc import scheduling as sch
+        g, pid, comp, (w1, w2), d1, d2 = self._setup()
+        tech, appr = w1["crew"]
+        comp["employees"][appr]["role"] = "technician"
+        for w in (w1, w2):
+            w["hours_total"] = 8.0                          # 8 h of work: 4 h with 2 people
+            w["promised"] = d1
+        run(g, pid, "schedule %s %s 08:00" % (w1["id"], fmt(d1)))
+        run(g, pid, "schedule %s %s 12:00" % (w2["id"], fmt(d1)))
+        for w in (w1, w2):
+            w["informed"] = w["briefed"] = True
+        for e in comp["employees"].values():
+            e["slacking"] = 0
+        self.assertEqual([x[1:] for x in sch.slots(g, comp, w1)], [(0, 4)])
+        # one of the two is on a course that day: the first job does less, but stops at 12:00
+        comp["employees"][appr]["training"] = {"start": d1, "end": d1, "course": next(iter(data.COURSES))}
+        while g.s["day"] < d1:
+            run(g, pid, "end")
+        out = strip(g.execute(pid, "end"))
+        self.assertNotIn("busy", out)
+        self.assertGreater(w2["hours_done"], 0, "the second job still got its planned time")
+        self.assertNotIn("moved from", out)
+        self.assertEqual(w2["scheduled"], d1, "nothing was moved")
+        self.assertFalse([1 for w, h, _ in sch.overlaps(g, comp) if h])
+
+    def test_one_move_does_not_push_the_rest(self):
+        from cyc import scheduling as sch
+        g, pid, comp, (w1, w2), d1, d2 = self._setup()
+        w3 = co.create_workorder(g, comp, w1["customer"], "elec_fusebox", None, 1, 900, d2)
+        w3.update({"crew": list(w1["crew"]), "vehicle": w1["vehicle"], "materials_ready": True, "informed": True, "briefed": True})
+        run(g, pid, "schedule %s %s 08:00" % (w1["id"], fmt(d1)))
+        run(g, pid, "schedule %s %s 08:00" % (w2["id"], fmt(d2)))
+        from cyc.util import add_workdays
+        run(g, pid, "schedule %s %s 08:00" % (w3["id"], fmt(add_workdays(d2, 3))))
+        planned = {w["id"]: (w["scheduled"], w["start_hour"]) for w in (w2, w3)}
+        # w1 runs over into w2's time: only w2 moves, into a free gap; w3 keeps its time
+        g.s["day"] = d1
+        w1["status"], w1["started"], w1["hours_total"] = "in_progress", d1, w1["hours_done"] + 24
+        w2["promised"] = d1 - 60                              # far past its deadline: it must still not push w3
+        changes = co.resolve_overruns(g, comp)
+        self.assertEqual((w3["scheduled"], w3["start_hour"]), planned[w3["id"]], "jobs that fit are never pushed")
+        self.assertEqual(len([x for x in changes if "moved" in x]), 1, changes)
+        self.assertFalse([1 for w, h, _ in sch.overlaps(g, comp) if h])
+
     def test_rental_moves_with_the_job(self):
         from cyc import scheduling as sch, commands_rental as cr
         g, pid, comp, (w1, w2), d1, d2 = self._setup()
