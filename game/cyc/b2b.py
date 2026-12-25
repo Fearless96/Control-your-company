@@ -205,6 +205,43 @@ def accept_rfq(g, comp, rfq):
     return "Subcontracted %s to %s for %s. When they finish, your work order is completed and they invoice you." % (wo["id"], target["name"], money(q["price"]))
 
 
+def _rfq_done(g, comp, rfq, day):
+    """Why an RFQ can go from the list, or None while it still matters."""
+    wo = comp["workorders"].get(rfq["wo"])
+    st = rfq["status"]
+    if st in ("declined", "refused", "expired"):
+        return st
+    if st == "accepted":
+        # fulfilled: the subcontractor finished (or the job was closed); kept while the work is still running
+        return "fulfilled" if not wo or wo["status"] != "subcontracted" else None
+    if not wo or wo["status"] not in ("planning", "scheduled"):
+        return "work order %s" % (wo["status"] if wo else "gone")
+    if st == "quoted" and rfq.get("valid_until") is not None and day > rfq["valid_until"]:
+        return "quote expired %s" % fmt_day(rfq["valid_until"])
+    if st == "requested" and rfq["kind"] == "player" and rfq.get("remote"):
+        target = g.s["companies"].get(rfq["remote"][0])
+        req = target and target["requests"].get(rfq["remote"][1])
+        if not req or req["status"] != "open":
+            q = target and next((x for x in target["quotes"].values() if x.get("request") == rfq["remote"][1]), None)
+            if not q or q["status"] != "pending":
+                return "no answer"
+    return None
+
+
+def clean_rfqs(g, comp, day=None, quiet=False):
+    """Remove requests for quotation that are past their date or already fulfilled. Returns the removed ids."""
+    day = g.s["day"] if day is None else day
+    gone = []
+    for rid, rfq in list(comp["rfqs"].items()):
+        why = _rfq_done(g, comp, rfq, day)
+        if why:
+            comp["rfqs"].pop(rid)
+            gone.append("%s (%s)" % (rid, why))
+    if gone and not quiet:
+        g.company_event(comp, c("RFQ", "dim") + " Removed from the list: %s." % ", ".join(gone))
+    return gone
+
+
 def company_day(g, comp, day):
     from . import company as co, taxes
     contractors(g)
@@ -241,6 +278,7 @@ def company_day(g, comp, day):
                                   "due": day + 30, "status": "unpaid"}
             co.book(g, comp, "cost", net)
             g.company_event(comp, "%s finished subcontracted %s and sent their invoice (%s)." % (sub["by"], wo["id"], bid))
+    clean_rfqs(g, comp, day)
 
 
 def remote_completed(g, target, twv, sat):

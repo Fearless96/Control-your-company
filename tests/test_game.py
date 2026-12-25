@@ -1625,6 +1625,38 @@ class DiscontinuedSupplierStock(unittest.TestCase):
         self.assertEqual(supply.left(g, m), 0)
 
 
+class RfqCleanup(unittest.TestCase):
+    def test_expired_and_fulfilled_rfqs_are_removed(self):
+        from cyc import b2b, company as co
+        random.seed(5)
+        g = Game(mode="single"); pid = g.add_player("Rae"); g.connected = {pid}
+        comp = g.create_company_for(pid, "Rfq BV", "electrical", "Brightwater")
+        req = next(iter(comp["requests"].values()))
+        ws = [co.create_workorder(g, comp, req["customer"], req["job"], req.get("model"), req.get("qty", 1), 1500, g.s["day"] + 20)
+              for _ in range(3)]
+        sub = next(k for k, x in b2b.contractors(g).items() if "electrical" in x["fields"])
+        day = g.s["day"]
+        rf = [b2b.create_rfq(g, comp, w, sub)[0] for w in ws]
+        rf[0].update({"status": "quoted", "price": 900, "start": day + 5, "valid_until": day - 1})   # past its date
+        rf[1].update({"status": "accepted"}); ws[1]["status"] = "completed"                      # fulfilled
+        rf[2].update({"status": "quoted", "price": 900, "start": day + 5, "valid_until": day + 5})   # still valid
+        gone = b2b.clean_rfqs(g, comp)
+        self.assertNotIn(rf[0]["id"], comp["rfqs"])
+        self.assertNotIn(rf[1]["id"], comp["rfqs"])
+        self.assertIn(rf[2]["id"], comp["rfqs"], "a valid quote stays")
+        self.assertEqual(len(gone), 2)
+        # running subcontracted work keeps its RFQ until it is done; declined ones go
+        rf[2]["status"] = "accepted"; ws[2]["status"] = "subcontracted"
+        b2b.clean_rfqs(g, comp)
+        self.assertIn(rf[2]["id"], comp["rfqs"])
+        r4 = b2b.create_rfq(g, comp, ws[0], sub)[0]
+        run(g, pid, "end")
+        self.assertIn(rf[2]["id"], comp["rfqs"])
+        r4["status"] = "declined"
+        run(g, pid, "end")
+        self.assertNotIn(r4["id"], comp["rfqs"], "cleaned every day")
+
+
 class Overruns(unittest.TestCase):
     def _setup(self):
         from cyc.util import add_workdays

@@ -92,6 +92,8 @@ class Game:
             co.ensure(comp)
             co.revoke_invalid_complaints(self, comp)
             co.rebalance(self, comp)
+            from . import b2b
+            b2b.clean_rfqs(self, comp, quiet=True)
 
     # -------------------------------------------------------------- basics
     def new_id(self, prefix):
