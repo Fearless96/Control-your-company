@@ -103,12 +103,16 @@ def end_day(g, comp, wo):
 def _busy(g, comp, wo, crew_ids, vehicle):
     """Times the crew members and the van are planned on other work orders: day -> [(from, to, who, WO)]."""
     out = {}
+    tag_tools(g, comp)
+    from . import data as _d
     for other in comp["workorders"].values():
         if other["id"] == wo["id"] or other["status"] not in ACTIVE or other["scheduled"] is None:
             continue
         who = [comp["employees"][e]["name"] for e in crew_ids if e in other["crew"]]
         if vehicle and other["vehicle"] == vehicle:
             who.append("van %s" % vehicle)          # one van can do several jobs a day, one after another
+        for t in set(wo.get("_one_tools", ())) & set(other.get("_one_tools", ())):
+            who.append("the %s (you have one)" % _d.TOOLS[t]["name"])
         if not who:
             continue
         for d, h0, h1 in slots(g, comp, other):
@@ -160,8 +164,30 @@ def first_free(g, comp, wo, crew_ids=None, vehicle=None, from_day=None, from_hou
     return None
 
 
+def tag_tools(g, comp):
+    """Mark on each open job the tools it needs that the company has only one of: two such jobs cannot
+    work at the same time, just like two jobs of one crew or one van."""
+    from . import world, commands_rental
+    have = commands_rental.tools_any(comp)
+    need = {}
+    for w in comp["workorders"].values():
+        if w["status"] not in ("planning", "scheduled", "in_progress"):
+            w.pop("_one_tools", None)
+            continue
+        if w["job"] not in need:
+            try:
+                need[w["job"]] = [t for t in world.job_requirements(g, w["job"])[1] if have.get(t, 0) <= 1]
+            except Exception:
+                need[w["job"]] = []
+        if need[w["job"]]:
+            w["_one_tools"] = need[w["job"]]
+        else:
+            w.pop("_one_tools", None)
+
+
 def _shares(a, b):
-    return bool(set(a["crew"]) & set(b["crew"])) or (a["vehicle"] and a["vehicle"] == b["vehicle"])
+    return bool(set(a["crew"]) & set(b["crew"])) or bool(a["vehicle"] and a["vehicle"] == b["vehicle"]) or \
+        bool(set(a.get("_one_tools", ())) & set(b.get("_one_tools", ())))
 
 
 def priority(wo):
@@ -227,6 +253,7 @@ def _free_after(g, comp, wo, placed, from_day, from_hour=0, cache=None):
 
 def overlaps(g, comp):
     """Go through the planning in order; yields (job, the earlier job it overlaps with, placed jobs so far)."""
+    tag_tools(g, comp)
     jobs = sorted([w for w in comp["workorders"].values() if w["status"] in ACTIVE and w["scheduled"] is not None],
                   key=lambda w: _order(g, w, comp))
     placed = []

@@ -920,6 +920,9 @@ class CustomerContact(unittest.TestCase):
         from cyc.util import add_workdays
         req = next(iter(comp["requests"].values()))
         w = co.create_workorder(g, comp, req["customer"], req["job"], req.get("model"), req.get("qty", 1), 1500, g.s["day"] + 10)
+        from cyc import world
+        for t in world.job_requirements(g, req["job"])[1]:
+            comp["tools"][t] = max(2, comp["tools"].get(t, 0))     # these tests plan jobs side by side
         run(g, pid, "schedule %s +5 08:00" % w["id"])
         self.assertEqual(w["scheduled"], add_workdays(g.s["day"], 5))
         return w

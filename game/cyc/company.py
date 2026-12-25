@@ -816,7 +816,9 @@ def process_work(g, comp, day):
             h0 = max([h0] + [busy.get(e["id"], 0) for e in crew] + [busy.get(veh["id"], 0)] +
                      [min(units.get(t, [0])) for t in tools])
             if h0 >= sch.HOURS:
-                blockers = ["the crew or van is busy on another job all day"]
+                held = [data.TOOLS[t]["name"] for t in tools if min(units.get(t, [0])) >= sch.HOURS]
+                blockers = ["the %s is in use on another job all day" % ", ".join(held) if held
+                            else "the crew or van is busy on another job all day"]
         if blockers:
             wo["delay_days"] += 1
             note_missed(wo, day, start_hour(wo), "; ".join(blockers))
@@ -955,6 +957,7 @@ def dispatch(g, comp, reason="", quiet=False):
     Returns the list of changes."""
     from . import scheduling as sch, commands_rental as cr
     today = g.s["day"]
+    sch.tag_tools(g, comp)
     for wo in comp["workorders"].values():
         if wo.get("resume") and (wo["status"] != "in_progress" or wo["resume"][0] < today):
             wo.pop("resume", None)
